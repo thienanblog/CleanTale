@@ -1,34 +1,44 @@
 // History, Settings and the first-run folder grant.
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
+import { FolderOpen, Monitor, Moon, Sun, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Segmented } from "@/components/ui/segmented";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Panel } from "@/components/ui/tag";
+import { Logo } from "@/components/Logo";
+import { Screen } from "@/components/Screen";
 import { useI18n, type Lang } from "@/i18n";
 import { api, formatBytes, type AccessStatus, type HistoryEntry, type Rule } from "@/lib/api";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Logo } from "@/components/Logo";
 import { useTheme, type Theme } from "@/theme";
-import { Monitor, Moon, Sun } from "lucide-react";
 
 export function HistoryScreen({ history }: { history: HistoryEntry[] }) {
   const { t, lang } = useI18n();
+  const total = history.reduce((s, h) => s + h.freedBytes, 0);
   return (
-    <div className="flex flex-col gap-4">
-      <h1 className="text-lg font-medium">{t.historyTitle}</h1>
+    <Screen title={t.historyTitle} subtitle={history.length > 0 ? t.historyTotal(formatBytes(total, lang)) : undefined}>
       {history.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{t.historyEmpty}</p>
+        <Panel className="p-10 text-center text-[13px] text-ink-3">{t.historyEmpty}</Panel>
       ) : (
-        <ul className="divide-y rounded-lg border text-sm">
-          {history.map((h, i) => (
-            <li key={`${h.at}-${i}`} className="flex justify-between gap-3 px-3 py-2">
-              <span>{new Date(h.at * 1000).toLocaleString(lang === "vi" ? "vi-VN" : "en-US")}</span>
-              <span className="text-muted-foreground tabular-nums">
-                {t.historyRow(formatBytes(h.freedBytes, lang), h.removedFiles)}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <Panel className="p-2">
+          <ul className="flex flex-col">
+            {history.map((h, i) => (
+              <li key={`${h.at}-${i}`} className="flex items-center gap-3 rounded-md px-3 py-2.5 hover:bg-surface-2">
+                <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-accent-soft text-accent-ink">
+                  <Trash2 className="size-4" aria-hidden />
+                </span>
+                <span className="min-w-0 flex-1 text-[13.5px]">
+                  {new Date(h.at * 1000).toLocaleString(lang === "vi" ? "vi-VN" : "en-US")}
+                </span>
+                <span className="text-[13px] text-ink-3 tabular-nums">
+                  {t.historyRow(formatBytes(h.freedBytes, lang), h.removedFiles)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
       )}
-    </div>
+    </Screen>
   );
 }
 
@@ -61,16 +71,17 @@ export function Onboarding({ onGranted }: { onGranted: () => void }) {
   const { t } = useI18n();
   const { grant, message, busy } = useGrant(onGranted);
   return (
-    <div className="flex h-screen flex-col items-center justify-center gap-4 p-8 text-center">
+    <div className="flex h-screen flex-col items-center justify-center gap-6 bg-canvas p-8 text-center">
       <Logo className="size-20" />
       <div className="max-w-md space-y-2">
-        <h1 className="text-lg font-medium">{t.onboardTitle}</h1>
-        <p className="text-sm text-muted-foreground">{t.onboardBody}</p>
+        <h1 className="text-xl font-bold">{t.onboardTitle}</h1>
+        <p className="text-[13px] leading-relaxed text-ink-3">{t.onboardBody}</p>
       </div>
       <Button size="lg" onClick={grant} disabled={busy}>
+        <FolderOpen aria-hidden />
         {t.onboardButton}
       </Button>
-      {message && <p className="text-sm text-destructive">{message}</p>}
+      {message && <p className="text-sm text-danger">{message}</p>}
     </div>
   );
 }
@@ -84,16 +95,9 @@ export function SettingsScreen(props: { rules: Rule[]; access: AccessStatus | nu
     getVersion().then(setVersion).catch(() => setVersion(""));
   }, []);
 
-  const themes: { id: Theme; label: string; icon: React.ReactNode }[] = [
-    { id: "system", label: t.themeSystem, icon: <Monitor className="size-3.5" aria-hidden /> },
-    { id: "light", label: t.themeLight, icon: <Sun className="size-3.5" aria-hidden /> },
-    { id: "dark", label: t.themeDark, icon: <Moon className="size-3.5" aria-hidden /> },
-  ];
-
   return (
-    <div className="flex flex-col gap-4">
-      <h1 className="text-lg font-medium">{t.settingsTitle}</h1>
-      <Tabs defaultValue="general">
+    <Screen title={t.settingsTitle}>
+      <Tabs defaultValue="general" className="max-w-2xl">
         <TabsList>
           <TabsTrigger value="general">{t.tabGeneral}</TabsTrigger>
           <TabsTrigger value="access">{t.tabAccess}</TabsTrigger>
@@ -101,78 +105,87 @@ export function SettingsScreen(props: { rules: Rule[]; access: AccessStatus | nu
           <TabsTrigger value="about">{t.tabAbout}</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="general" className="flex flex-col gap-6">
-          <section className="space-y-2">
-            <h2 className="text-sm font-medium">{t.language}</h2>
-            <div className="flex gap-2">
-              {(["vi", "en"] as Lang[]).map((l) => (
-                <Button key={l} variant={lang === l ? "default" : "outline"} size="sm" onClick={() => setLang(l)}>
-                  {l === "vi" ? "Tiếng Việt" : "English"}
-                </Button>
-              ))}
-            </div>
-          </section>
-          <section className="space-y-2">
-            <h2 className="text-sm font-medium">{t.appearance}</h2>
-            <div className="flex gap-2">
-              {themes.map((item) => (
-                <Button
-                  key={item.id}
-                  variant={theme === item.id ? "default" : "outline"}
-                  size="sm"
-                  onClick={() => setTheme(item.id)}
-                >
-                  {item.icon}
-                  {item.label}
-                </Button>
-              ))}
-            </div>
-          </section>
+        <TabsContent value="general">
+          <Panel className="divide-y">
+            <SettingRow label={t.language}>
+              <Segmented<Lang>
+                label={t.language}
+                value={lang}
+                onChange={setLang}
+                options={[
+                  { value: "vi", label: "Tiếng Việt" },
+                  { value: "en", label: "English" },
+                ]}
+              />
+            </SettingRow>
+            <SettingRow label={t.appearance}>
+              <Segmented<Theme>
+                label={t.appearance}
+                value={theme}
+                onChange={setTheme}
+                options={[
+                  { value: "system", label: t.themeSystem, icon: <Monitor className="size-3.5" aria-hidden /> },
+                  { value: "light", label: t.themeLight, icon: <Sun className="size-3.5" aria-hidden /> },
+                  { value: "dark", label: t.themeDark, icon: <Moon className="size-3.5" aria-hidden /> },
+                ]}
+              />
+            </SettingRow>
+          </Panel>
         </TabsContent>
 
-        <TabsContent value="access" className="space-y-2">
+        <TabsContent value="access" className="flex flex-col gap-3">
           {props.access?.sandboxed ? (
-            <>
-              <div className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
-                <span>{props.access.ready ? t.accessReady : t.accessNeeded}</span>
-                <Button size="sm" variant="outline" onClick={grant} disabled={busy}>
+            <Panel>
+              <SettingRow label={props.access.ready ? t.accessReady : t.accessNeeded}>
+                <Button size="sm" variant="secondary" onClick={grant} disabled={busy}>
                   {props.access.ready ? t.regrant : t.grant}
                 </Button>
-              </div>
-              {message && <p className="text-sm text-destructive">{message}</p>}
-            </>
+              </SettingRow>
+            </Panel>
           ) : (
-            <p className="text-sm text-muted-foreground">{t.accessNotNeeded}</p>
+            <p className="text-[13px] text-ink-3">{t.accessNotNeeded}</p>
           )}
-          <p className="text-xs text-muted-foreground">{t.neverTouched}</p>
+          {message && <p className="text-sm text-danger">{message}</p>}
+          <p className="text-xs text-ink-3">{t.neverTouched}</p>
         </TabsContent>
 
         <TabsContent value="rules">
-          <ul className="divide-y rounded-lg border text-sm">
+          <Panel className="divide-y">
             {props.rules.map((r) => (
-              <li key={r.id} className="px-3 py-2">
-                <p>{r.title[lang]}</p>
-                <p className="text-xs text-muted-foreground">
+              <div key={r.id} className="px-4 py-3">
+                <p className="text-[13.5px] font-semibold">{r.title[lang]}</p>
+                <p className="text-xs leading-relaxed text-ink-3">
                   {r.why[lang]} {t.ruleAge(r.min_age_hours)}.
                 </p>
-              </li>
+              </div>
             ))}
-          </ul>
+          </Panel>
         </TabsContent>
 
-        <TabsContent value="about" className="flex flex-col items-start gap-3 text-sm">
-          <div className="flex items-center gap-3">
-            <Logo className="size-14" />
-            <div>
-              <p className="text-base font-medium">{t.appName}</p>
-              <p className="text-muted-foreground">{t.tagline}</p>
-              {version && <p className="text-xs text-muted-foreground">{t.version(version)}</p>}
+        <TabsContent value="about">
+          <Panel className="flex flex-col gap-4 p-5 text-[13px]">
+            <div className="flex items-center gap-4">
+              <Logo className="size-14" />
+              <div>
+                <p className="text-base font-bold">{t.appName}</p>
+                <p className="text-ink-3">{t.tagline}</p>
+                {version && <p className="text-xs text-ink-3">{t.version(version)}</p>}
+              </div>
             </div>
-          </div>
-          <p className="text-muted-foreground">{t.privacy}</p>
-          <p className="text-muted-foreground">{t.updates}</p>
+            <p className="text-ink-2">{t.privacy}</p>
+            <p className="text-ink-2">{t.updates}</p>
+          </Panel>
         </TabsContent>
       </Tabs>
+    </Screen>
+  );
+}
+
+function SettingRow({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+      <span className="text-[13.5px] font-medium">{label}</span>
+      {children}
     </div>
   );
 }

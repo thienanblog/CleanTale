@@ -9,7 +9,7 @@ License: [MIT](LICENSE). Contributors (people and coding agents) start with [AGE
 
 - `crates/cleantale-core`: scan and clean engine (Rust), rule catalog in `rules.toml`, safety tests.
 - `src-tauri`: Tauri 2 shell. The webview sends group ids only, never paths.
-- `src`: React, TypeScript, Tailwind and shadcn/ui.
+- `src`: React, TypeScript, Tailwind and Radix primitives with our own components.
 
 ## Develop
 

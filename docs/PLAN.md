@@ -6,7 +6,7 @@ Status: draft after the first interview (2026-11-30). Free app, open source unde
 
 | Topic | Decision |
 |---|---|
-| Stack | Tauri 2, React, TypeScript, Vite, Tailwind, shadcn/ui. Core logic in Rust. |
+| Stack | Tauri 2, React, TypeScript, Vite, Tailwind, Radix primitives with our own components and design tokens (shadcn/ui dropped 2026-12-01: its default theme made the app one color). Font: Be Vietnam Pro, bundled. Core logic in Rust. |
 | Audience | Everyday users, not only developers. |
 | Platforms | macOS first, Windows after. |
 | Distribution | Mac App Store and Microsoft Store only. No direct-download build. Updates come from the stores, so the Tauri updater is not used. |
@@ -73,6 +73,7 @@ Windows: Microsoft Store MSIX with `runFullTrust`. Phase 0 for Windows checks th
 | 0 | macOS sandbox spike: minimal sandboxed Tauri app, `~/Library` bookmark grant, list which candidate rule paths are readable and trashable, trash via NSFileManager. Research and verify cache paths for the first rule set (macOS). | Opus, high | Done: feasibility report; macOS v1 = generic `~/Library/Caches` and `~/Library/Logs`. |
 | 1 | Core: project scaffold, rule schema and loader, parallel scanner, safety guards, trash and history, Tauri commands with typed TS bindings, unit and safety tests (symlink escape, deny list, running app, age), first macOS rule set. | Fable, high (deletes user files; the engine design sets the safety of everything after it). Ran on Opus because the session was not switched. | Done: engine, 18 safety tests, minimal UI. Codex adversarial review focused on wrong-file deletion. |
 | 2 | Done. UI: the four mockup screens (scan results by tier, review and confirm, history, settings), onboarding with the folder grant, i18n vi/en, empty and error states. | Opus, medium | Shippable macOS UI. |
+| 2b | UI layout A. Done: sidebar with features on top and Settings at the bottom (one entry per rule, so new rules add views), scan hero, donut by group, ranked list with Safe/Review filter, detail card, sticky selection bar, own Radix components instead of shadcn/ui. Next, engine first (high risk, it feeds what `clean` accepts): scan by location (Quick = app caches, Full = all, or chosen catalog locations; never free folders), scan progress and real cancel, a saved last scan shown read-only (cleaning always needs a fresh scan), largest sub-folders per group, disk space meter. Then wire them into the UI. Pause/resume is dropped while a full scan takes seconds. | Opus, medium (UI); Opus, high (engine) | A UI that grows with more rules and scan modes. |
 | 3 | Mac App Store release: entitlements, signing, App Store Connect listing, screenshots, review notes. | Opus, medium | v1.0 on the Mac App Store. |
 | 4 | Windows: generic locations (`%TEMP%`, per-user crash dumps and caches, thumbnail cache; admin-only locations out of v1), verified under MSIX with `runFullTrust`; Microsoft Store listing. | Opus, high | v1.0 on the Microsoft Store. |
 | 5 | v1.1 Duplicate finder: user-chosen folders, size then BLAKE3 hash, keep rule (oldest, newest, preferred folder), always keep one copy, skip iCloud and Photos library. | Opus, high | v1.1 on both stores. |
