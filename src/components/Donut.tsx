@@ -72,8 +72,12 @@ export function Donut(props: {
   );
 }
 
-/** Indeterminate progress ring shown while a scan runs (the engine reports no percentage yet). */
-export function ScanRing({ children }: { children: ReactNode }) {
+/**
+ * Progress ring shown while a scan runs: filled to `fraction` once the engine reports progress,
+ * a spinning arc before that.
+ */
+export function ScanRing({ fraction, children }: { fraction: number | null; children: ReactNode }) {
+  const determinate = fraction !== null;
   return (
     <div className="relative mx-auto size-[260px]">
       <svg viewBox={`0 0 ${SIZE} ${SIZE}`} className="size-full" aria-hidden>
@@ -85,9 +89,13 @@ export function ScanRing({ children }: { children: ReactNode }) {
           fill="none"
           strokeWidth={14}
           strokeLinecap="round"
-          strokeDasharray={`${CIRC * 0.28} ${CIRC}`}
-          className="stroke-accent"
-          style={{ transformOrigin: "50% 50%", animation: "ct-spin 1.1s linear infinite" }}
+          strokeDasharray={`${CIRC * (determinate ? Math.max(0.01, Math.min(1, fraction)) : 0.28)} ${CIRC}`}
+          className="stroke-accent transition-[stroke-dasharray] duration-200"
+          style={
+            determinate
+              ? { transform: "rotate(-90deg)", transformOrigin: "50% 50%" }
+              : { transformOrigin: "50% 50%", animation: "ct-spin 1.1s linear infinite" }
+          }
         />
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-center">{children}</div>

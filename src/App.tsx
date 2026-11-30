@@ -27,13 +27,18 @@ export default function App() {
 
   const refreshAccess = () => api.accessStatus().then(setAccess).catch((e) => setError(String(e)));
   const refreshHistory = () => api.history().then(setHistory).catch((e) => setError(String(e)));
-  const scanner = useScanner(setError, refreshHistory);
+  const scanner = useScanner(rules, setError, refreshHistory);
 
   useEffect(() => {
     refreshAccess();
     refreshHistory();
     api.rules().then(setRules).catch((e) => setError(String(e)));
   }, []);
+
+  // Locations become readable once the folder grant succeeds (onboarding or Settings).
+  useEffect(() => {
+    if (access?.ready) scanner.refreshLocations();
+  }, [access?.ready]);
 
   // "Settings…" (⌘,) in the macOS app menu.
   useEffect(() => {
@@ -43,12 +48,16 @@ export default function App() {
     };
   }, []);
 
-  // Space per rule for the sidebar counts.
+  // Space per rule for the sidebar counts: the live scan, or the saved one while it is on screen.
+  const saved = !scanner.scan && scanner.viewSaved ? scanner.lastSummary : null;
   const bytesByRule = useMemo(() => {
     const m = new Map<string, number>();
-    for (const g of scanner.scan?.groups ?? []) m.set(g.ruleId, (m.get(g.ruleId) ?? 0) + g.bytes);
+    for (const g of scanner.scan?.groups ?? saved?.groups ?? []) m.set(g.ruleId, (m.get(g.ruleId) ?? 0) + g.bytes);
     return m;
-  }, [scanner.scan]);
+  }, [scanner.scan, saved]);
+  // A saved summary keeps only the largest groups, so its per-rule sums are shown only when complete.
+  const savedComplete = saved !== null && saved.groups.length >= saved.groupCount;
+  const countedRules = scanner.scan ? scanner.scannedRules : new Set(savedComplete ? saved.ruleIds : []);
 
   if (access === null) {
     return (
@@ -66,7 +75,8 @@ export default function App() {
       </>
     );
 
-  const ruleCount = (id: string) => (scanner.scan ? formatBytes(bytesByRule.get(id) ?? 0, lang) : undefined);
+  const ruleCount = (id: string) => (countedRules.has(id) ? formatBytes(bytesByRule.get(id) ?? 0, lang) : undefined);
+  const disk = scanner.disk;
   const ruleView = view.startsWith("rule:") ? view.slice(5) : null;
   const isCleanView = view === "overview" || ruleView !== null;
 
@@ -99,6 +109,20 @@ export default function App() {
         </NavSection>
 
         <div className="flex-1" />
+        {disk && disk.totalBytes > 0 && (
+          <div className="mx-0.5 mb-2.5 flex flex-col gap-2 rounded-lg bg-surface/70 p-3">
+            <span className="text-xs font-semibold">{t.diskTitle}</span>
+            <span className="h-1.5 overflow-hidden rounded-full bg-track">
+              <span
+                className="block h-full rounded-full bg-ink"
+                style={{ width: `${Math.min(100, ((disk.totalBytes - disk.availableBytes) / disk.totalBytes) * 100)}%` }}
+              />
+            </span>
+            <span className="text-[11.5px] text-ink-3">
+              {t.diskFree(formatBytes(disk.availableBytes, lang), formatBytes(disk.totalBytes, lang))}
+            </span>
+          </div>
+        )}
         <div className="border-t pt-2">
           <NavItem
             icon={<Settings />}
