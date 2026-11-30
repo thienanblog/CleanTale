@@ -1,0 +1,170 @@
+# AGENTS.md
+
+Guide for people and coding agents working on CleanTale. Read it before changing code. It is the
+source of truth for architecture, safety rules, workflow and privacy. `CLAUDE.md` only points here.
+
+## What CleanTale is
+
+A free, open-source (MIT) desktop app for macOS and Windows that finds app caches and logs that are
+safe to remove and moves them to the Trash / Recycle Bin. Everyday users are the audience, not only
+developers. It ships only through the Mac App Store and the Microsoft Store, so there is no
+self-updater. Product decisions and phases live in [docs/PLAN.md](docs/PLAN.md).
+
+Out of scope for good: "speed up" claims, RAM or registry cleaning, rules aimed at a named
+third-party app, permanent deletion from the UI, network calls, telemetry.
+
+## Repository layout
+
+| Path | What it holds |
+|---|---|
+| `crates/cleantale-core/` | Scan and clean engine (pure Rust, no Tauri). All safety logic lives here. |
+| `crates/cleantale-core/rules.toml` | Built-in rule catalog and deny list, compiled into the app. |
+| `crates/cleantale-core/tests/engine.rs` | End-to-end safety tests on temp folders. |
+| `crates/cleantale-core/examples/scan.rs` | Read-only scan of the current machine (never removes). |
+| `src-tauri/` | Tauri 2 shell: commands (`src/lib.rs`), macOS glue (`src/macos.rs`), entitlements, config. |
+| `src/` | React + TypeScript + Tailwind + shadcn/ui. `lib/api.ts` (typed commands), `i18n.tsx` (vi/en), `screens/`. |
+| `docs/PLAN.md` | Decisions, phases, open items. Update it in the same PR when a decision changes. |
+| `docs/research/` | Dated spike and research reports (`YYYY-MM-DD-topic.md`). |
+| `spikes/` | Throwaway experiments. Never imported by the app. |
+| `scripts/` | Repository tooling, including the privacy check. |
+
+## Architecture
+
+```
+React UI ──invoke(group ids only)──▶ Tauri commands (src-tauri/src/lib.rs)
+                                         │  holds the last ScanReport in state
+                                         ▼
+                           cleantale-core
+  catalog (rules.toml) ─▶ roots (real home, canonical) ─▶ scan ─▶ walk (plan per group)
+                                                          clean ─▶ re-plan + verify ─▶ remover (Trash)
+                                                          history (JSON lines in the app data folder)
+```
+
+- **catalog.rs**: rules and deny patterns. A rule names a root kind (`user-caches`, `user-logs`), never a
+  free path. Grouping is `per-child` (one group per sub-folder, usually one per app) or `whole`.
+- **roots.rs**: resolves root kinds to canonical folders. Uses the real home from the password
+  database, because in a sandboxed build `$HOME` points into the app container. Refuses any root that
+  is not already canonical (a symlinked `~/Library` is refused, not followed).
+- **walk.rs**: plans removal inside one group. Never follows symlinks, never crosses into another
+  volume, keeps files newer than the rule's age, collapses a fully old sub-folder into one item, and
+  records each item's identity (device, inode, type, mtime).
+- **scan.rs**: builds groups, sizes them, marks large groups for review and groups whose owner app is
+  running. Scanning never changes the disk.
+- **clean.rs**: takes group ids from the last scan, rebuilds each group path from catalog and roots,
+  checks identity, growth, deny list and running apps, plans again, then verifies every item right
+  before removal. It must stay the only place that removes files.
+- **remover.rs**: Trash (macOS uses `NSFileManager`, which works in the sandbox) or delete (tests only).
+- **src-tauri/src/macos.rs**: the `~/Library` grant (open panel plus app-scoped security-scoped
+  bookmark restored at launch), running apps, app display names. AppKit calls run on the main thread.
+
+### Safety invariants (do not break; each one has tests)
+
+1. The webview sends group ids only. Paths always come from the catalog and the roots.
+2. The webview cannot request permanent deletion. `clean` always uses the Trash.
+3. Nothing outside a rule root is ever removed; the group folder and the root themselves are kept.
+4. Symlinks, mount points and special files are never touched anywhere. Cache folders directly under
+   `~/Library/Caches` that are hidden, backup-like, Apple's own, updater staging or named after
+   secrets are skipped by the deny list; inside an allowed group, every old regular file is eligible.
+5. Files changed within the rule's age are kept. A cache folder whose name matches a running app
+   (its bundle id, a segment of the bundle id, or its display name) is skipped.
+6. Anything that changed between planning and removal is refused, not removed.
+7. A group that was replaced or grew past what the user reviewed is refused until a new scan.
+
+A change that touches `walk.rs`, `clean.rs`, `roots.rs`, `remover.rs` or the deny list needs a test that
+proves the invariant still holds, and it counts as high risk in review.
+
+### Platform notes
+
+- macOS builds run in App Sandbox (`src-tauri/Entitlements.plist`): app-sandbox,
+  user-selected read-write, app-scoped bookmarks, and `network.client` (WKWebView shows an empty
+  window without it; the app itself makes no network calls).
+- What a sandboxed build can reach after one `~/Library` grant is measured in
+  [the sandbox spike](docs/research/2026-11-30-macos-sandbox-spike.md). Protected app data,
+  other apps' containers and system temp are out of reach by design.
+- Bundle id `com.cleantale.desktop` is permanent once the App Store Connect record exists.
+- Windows support (phase 4) must keep the same invariants; verify paths under MSIX first.
+
+## Commands
+
+```sh
+pnpm install
+pnpm tauri dev                                         # run the app (not sandboxed)
+cargo test -p cleantale-core                           # engine and safety tests
+cargo clippy --workspace --all-targets                 # must be warning-free
+pnpm build                                             # type-check and build the UI
+cargo run -p cleantale-core --example scan --release   # read-only scan of this machine
+scripts/check-privacy.sh                               # privacy check (also runs as pre-commit hook)
+git config core.hooksPath .githooks                    # enable the hooks once per clone
+```
+
+Sandboxed test build (ad-hoc signed, same entitlements as the store build):
+
+```sh
+pnpm tauri build --debug --bundles app --config '{"bundle":{"macOS":{"signingIdentity":"-"}}}'
+```
+
+## Development guidelines
+
+- Code, comments, commit messages and repository docs are in English. UI text lives in
+  `src/i18n.tsx` and every string exists in both Vietnamese and English.
+- UI copy says what the app does: "move to Trash", "app caches". Never "speed up", "boost", "virus".
+- Keep the UI on shadcn/ui components and Tailwind tokens; no new UI library without a reason in the PR.
+- Rules: add or change them in `rules.toml` with a `why` text in both languages and a test in
+  `catalog.rs` or `tests/engine.rs`. Prefer adding to the deny list over widening a rule.
+  Do not copy rules from GPL projects such as BleachBit.
+- New Tauri commands take ids or plain values, never file paths from the webview.
+- Keep `docs/PLAN.md` current: a PR that changes a decision, a phase or an open item updates it.
+- Spikes go under `spikes/<name>/` with a dated report in `docs/research/`.
+
+### Testing rules
+
+- Never test cleaning on real user data. Use temp folders in tests, or a disposable folder such as
+  `~/Library/Caches/com.cleantale.fixture` whose files you created and aged yourself; deselect every
+  other group before cleaning, and remove the fixture (and its Trash entries) afterwards.
+- Scanning a real machine is fine (it is read-only); its output stays local (see privacy rules).
+
+## Privacy rules (personal data must never reach the repository)
+
+This repository is public. Anything committed, pushed, or written in an issue or PR is public and
+stays in git history. Removing it later needs a history rewrite.
+
+Never commit, paste into a PR, issue or commit message, or upload:
+
+- Screenshots or screen recordings of a real machine's scan, file lists, Finder, Trash or desktop.
+  Use mockups, or a scan of a clean test user account with only fixture data.
+- Output of a real scan or real folder listings (cache folder names reveal installed apps and private
+  projects). Summarize as counts and sizes only ("about 20 GB in 100 groups").
+- Real home paths or user names (`/Users/<name>`, `C:\Users\<name>`, `/home/<name>`). Write `~/...`,
+  `%LOCALAPPDATA%\...` or `<user>`.
+- Email addresses, phone numbers, real names other than the copyright line in `LICENSE`, machine
+  names, serial numbers, IP addresses.
+- Secrets of any kind: API keys, signing certificates, provisioning profiles, App Store Connect or
+  Partner Center keys, `.env` files, keychain exports. Signing material stays in the developer's
+  keychain or CI secrets, never in the repo.
+- Logs, crash reports or `history.jsonl` copied from a real machine.
+
+Also:
+
+- Commit with the GitHub `noreply` email (`git config user.email <id>+<user>@users.noreply.github.com`).
+- Test fixtures use invented names (`com.example.app`, `com.cleantale.fixture`), never names taken from
+  a real cache folder.
+- Research reports describe findings generically; keep raw measurements local.
+- Before each commit the hooks run `scripts/check-privacy.sh` on staged changes and on the commit
+  message. It blocks home paths,
+  email addresses (except `noreply` and example domains), private keys and tokens, and images added
+  outside `src-tauri/icons/`, `public/` and `docs/assets/`. Fix the content instead of bypassing the hook.
+  If a match is a deliberate, harmless example, change it to a placeholder rather than adding an
+  exception.
+- If personal data was pushed anyway: stop, tell the maintainer, and remove it with a history rewrite;
+  deleting it in a new commit is not enough.
+
+## Workflow
+
+1. Branch from `main` (`git switch -c <short-topic>`).
+2. Make the change with tests; run tests, clippy, `pnpm build` and the privacy check.
+3. Open a PR with a summary, what was checked and what was not.
+4. Review: `/code-review high` for every change; changes to the cleaning engine are high risk and also
+   get an adversarial second review focused on wrong-file deletion.
+5. Merge into `main` and delete the branch.
+
+The user-facing app has no telemetry and no network access. Keep it that way.
