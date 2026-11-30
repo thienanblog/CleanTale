@@ -332,6 +332,7 @@ name = "cleantale"
 version = "0.1.0"
 dependencies = [
  "cleantale-core",
+ "objc2",
  "objc2-app-kit",
  "objc2-foundation",
  "serde",

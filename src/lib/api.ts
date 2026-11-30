@@ -66,7 +66,17 @@ export interface HistoryEntry {
   groups: string[];
 }
 
+export interface AccessStatus {
+  sandboxed: boolean;
+  ready: boolean;
+}
+
+export type GrantOutcome = "granted" | "cancelled" | "wrongFolder";
+
 export const api = {
+  accessStatus: () => invoke<AccessStatus>("access_status"),
+  requestAccess: (message: string, prompt: string) => invoke<GrantOutcome>("request_access", { message, prompt }),
+  appNames: (names: string[]) => invoke<Record<string, string>>("app_names", { names }),
   rules: () => invoke<Rule[]>("rules"),
   scan: () => invoke<ScanReport>("scan"),
   /** Always moves to the Trash; the backend does not accept a mode from the UI. */
@@ -77,7 +87,8 @@ export const api = {
 const UNITS = ["B", "KB", "MB", "GB", "TB"];
 
 /** 1536 -> "1,5 KB" (decimal units, like Finder). */
-export function formatBytes(bytes: number, locale = "vi-VN"): string {
+export function formatBytes(bytes: number, lang: "vi" | "en" = "vi"): string {
+  const locale = lang === "vi" ? "vi-VN" : "en-US";
   let value = bytes;
   let unit = 0;
   while (value >= 1000 && unit < UNITS.length - 1) {

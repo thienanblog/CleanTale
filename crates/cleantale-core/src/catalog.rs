@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn deny_patterns() {
         let rule = Catalog::builtin().rule("mac.user-caches").unwrap().clone();
-        for name in ["com.apple.Safari", "COM.APPLE.bird", "CloudKit", "com.linear.ShipIt", "docker-secrets-engine", "com.google.GoogleUpdater", "Sparkle_generate_appcast"] {
+        for name in ["com.apple.Safari", "COM.APPLE.bird", "CloudKit", "com.linear.ShipIt", "docker-secrets-engine", "com.google.GoogleUpdater", "Sparkle_generate_appcast", ".MyApp-task-backup", "app-Backup"] {
             assert!(rule.denies(name), "{name} should be denied");
         }
         for name in ["Google", "com.vng.zalo", "Homebrew", "pip"] {

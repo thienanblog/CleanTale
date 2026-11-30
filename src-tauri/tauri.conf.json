@@ -38,6 +38,10 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "category": "Utility"
+    "category": "Utility",
+    "macOS": {
+      "entitlements": "Entitlements.plist",
+      "minimumSystemVersion": "13.0"
+    }
   }
 }

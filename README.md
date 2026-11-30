@@ -3,6 +3,8 @@
 Free macOS and Windows app that finds app caches and logs that are safe to remove and moves them
 to the Trash. Distributed through the Mac App Store and Microsoft Store. See [docs/PLAN.md](docs/PLAN.md).
 
+License: [MIT](LICENSE).
+
 ## Layout
 
 - `crates/cleantale-core`: scan and clean engine (Rust), rule catalog in `rules.toml`, safety tests.
