@@ -13,7 +13,8 @@ Status: draft after the first interview (2026-11-30). Free app, closed source (p
 | v1 scope | Safe cache and junk cleanup only. No Docker, Xcode or node_modules (moved out of v1). |
 | Duplicate finder | v1.1, exact content match only. |
 | Delete | Move to Trash / Recycle Bin by default. Permanent delete only when chosen per run. |
-| Rules | Generic locations only (per-user caches, logs, temp where reachable), no app-specific rules. YAML catalog in the repo for locations and the deny list, maintained by us; ships inside the app build (no remote rule download). |
+| Rules | Generic locations only (per-user caches, logs, temp where reachable), no app-specific rules. TOML catalog (`crates/cleantale-core/rules.toml`) for locations and the deny list, maintained by us; compiled into the app build (no remote rule download). |
+| Bundle id | `com.cleantale.desktop` (permanent once the App Store Connect record exists; `.app` suffix avoided because Tauri warns it clashes with the bundle extension). |
 | Telemetry | None. Feedback through a support email and the public support page the stores require. |
 | Source | Private repository; no open-source license is published. In-app and store text never claims the app is open source. |
 | Background cleaning | Not in v1. Reminders only. |
@@ -57,7 +58,7 @@ Windows: Microsoft Store MSIX with `runFullTrust`. Phase 0 for Windows checks th
 - A rule = id, app, OS, path patterns under an allowed root, minimum file age, "app must not be running" process names, safety tier (safe / review), explanation text (vi, en).
 - Allowed roots only: on macOS `~/Library/Caches` and `~/Library/Logs` (sandbox temp is the app's own container); on Windows per-user AppData caches and logs plus `%TEMP%`. Hard deny list: Documents, Desktop, Downloads, Pictures/Photos, Movies, Music, iCloud Drive, keychains, browser profiles except cache folders, any app data that is not cache.
 - Canonicalize every path, never follow symlinks or junctions, refuse anything that resolves outside its rule root.
-- Skip files modified in the last 24 hours and rules whose app is running.
+- Skip files modified in the last 24 hours (logs: 7 days). Skip a cache folder whose name is the bundle id of a running app (`NSWorkspace` running applications). Folders not named by bundle id rely on the age limit only.
 - Scan is a dry run; cleaning only acts on the reviewed list, re-checked right before removal.
 - Every run is logged (what, size, where it went) and shown in History.
 
@@ -66,7 +67,7 @@ Windows: Microsoft Store MSIX with `runFullTrust`. Phase 0 for Windows checks th
 | # | Work | Model, effort | Output |
 |---|---|---|---|
 | 0 | macOS sandbox spike: minimal sandboxed Tauri app, `~/Library` bookmark grant, list which candidate rule paths are readable and trashable, trash via NSFileManager. Research and verify cache paths for the first rule set (macOS). | Opus, high | Done: feasibility report; macOS v1 = generic `~/Library/Caches` and `~/Library/Logs`. |
-| 1 | Core: project scaffold, rule schema and loader, parallel scanner, safety guards, trash and history, Tauri commands with typed TS bindings, unit and safety tests (symlink escape, deny list, running app, age), first macOS rule set. | Fable, high (deletes user files; the engine design sets the safety of everything after it) | Working engine behind a minimal UI. Codex adversarial review focused on wrong-file deletion. |
+| 1 | Core: project scaffold, rule schema and loader, parallel scanner, safety guards, trash and history, Tauri commands with typed TS bindings, unit and safety tests (symlink escape, deny list, running app, age), first macOS rule set. | Fable, high (deletes user files; the engine design sets the safety of everything after it). Ran on Opus because the session was not switched. | Done: engine, 18 safety tests, minimal UI. Codex adversarial review focused on wrong-file deletion. |
 | 2 | UI: the four mockup screens (scan results by tier, review and confirm, history, settings), onboarding with the folder grant, i18n vi/en, empty and error states. | Opus, medium | Shippable macOS UI. |
 | 3 | Mac App Store release: entitlements, signing, App Store Connect listing, screenshots, review notes. | Opus, medium | v1.0 on the Mac App Store. |
 | 4 | Windows: generic locations (`%TEMP%`, per-user crash dumps and caches, thumbnail cache; admin-only locations out of v1), verified under MSIX with `runFullTrust`; Microsoft Store listing. | Opus, high | v1.0 on the Microsoft Store. |
@@ -79,5 +80,6 @@ Later candidates, only if users ask: large-file explorer. Docker and developer-c
 - Where the public support page and privacy policy live (both stores require URLs).
 
 - Generic Windows locations reachable from an MSIX `runFullTrust` app (phase 4 spike).
-- Which apps keep non-regenerable data in `~/Library/Caches` (seed the deny list before phase 1 ships).
+- Trashing whole folders and large trees through `NSFileManager trashItem` inside a granted path (the spike proved single empty files only). Check in phase 2/3 on a sandboxed build.
+- Extend the deny list as real apps that keep non-regenerable data in `~/Library/Caches` are found (seeded in phase 1: Apple system caches, updater staging, names with secret/credential/token/password/keychain).
 - Whether Microsoft Store individual developer registration is still free.
