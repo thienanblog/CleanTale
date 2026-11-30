@@ -1,6 +1,6 @@
 # CleanTale — product and delivery plan
 
-Status: draft after the first interview (2026-11-30). Free, MIT licensed.
+Status: draft after the first interview (2026-11-30). Free app, closed source (private repository).
 
 ## Decisions
 
@@ -13,8 +13,9 @@ Status: draft after the first interview (2026-11-30). Free, MIT licensed.
 | v1 scope | Safe cache and junk cleanup only. No Docker, Xcode or node_modules (moved out of v1). |
 | Duplicate finder | v1.1, exact content match only. |
 | Delete | Move to Trash / Recycle Bin by default. Permanent delete only when chosen per run. |
-| Rules | Generic locations only (per-user caches, logs, temp where reachable), no app-specific rules. Open YAML catalog in the repo for locations and the deny list; ships inside the app build (no remote rule download). |
-| Telemetry | None. Bugs through GitHub Issues. |
+| Rules | Generic locations only (per-user caches, logs, temp where reachable), no app-specific rules. YAML catalog in the repo for locations and the deny list, maintained by us; ships inside the app build (no remote rule download). |
+| Telemetry | None. Feedback through a support email and the public support page the stores require. |
+| Source | Private repository; no open-source license is published. In-app and store text never claims the app is open source. |
 | Background cleaning | Not in v1. Reminders only. |
 | Languages | Vietnamese and English. |
 | Minimum OS | macOS 13+, Windows 10 22H2+. |
@@ -26,12 +27,12 @@ Status: draft after the first interview (2026-11-30). Free, MIT licensed.
 Competitors are free and built in: macOS Storage settings, Windows Storage Sense, plus CCleaner and BleachBit.
 CleanTale wins on two things:
 
-1. **Trust**: every rule says what it deletes and why it is safe; preview before cleaning; Trash by default; a history of every run; open source.
+1. **Trust**: every rule says what it deletes and why it is safe; preview before cleaning; Trash by default; a history of every run; no data collection.
 2. **Clarity**: built-in tools hide per-app caches; CleanTale shows each app's cache with its name, icon and size, so people see where space went and choose. Rules are generic (OS cache and log locations), not tied to named third-party apps, which keeps Apple review risk low. Store metadata never names other apps.
 
 Out of scope for good: RAM cleaning, registry cleaning, "speed up" claims. They do nothing useful, can break Windows, and get apps rejected by Apple.
 
-BleachBit is GPL: do not copy its CleanerML rules into this MIT project. Write rules from our own research.
+BleachBit is GPL: do not copy its CleanerML rules into this closed-source app. Write rules from our own research.
 
 ## Main risk: the Mac App Store sandbox
 
@@ -74,6 +75,8 @@ Windows: Microsoft Store MSIX with `runFullTrust`. Phase 0 for Windows checks th
 Later candidates, only if users ask: large-file explorer. Docker and developer-cache cleanup is out of scope: the sandbox blocks running the `docker` CLI on macOS, and deleting Docker files directly corrupts Docker.
 
 ## Open items to verify (not facts yet)
+
+- Where the public support page and privacy policy live (both stores require URLs).
 
 - Generic Windows locations reachable from an MSIX `runFullTrust` app (phase 4 spike).
 - Which apps keep non-regenerable data in `~/Library/Caches` (seed the deny list before phase 1 ships).
