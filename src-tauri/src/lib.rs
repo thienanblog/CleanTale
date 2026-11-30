@@ -16,7 +16,7 @@ use cleantale_core::remover::SystemRemover;
 use cleantale_core::roots::Roots;
 use cleantale_core::scan::{self, RunningApps, ScanReport};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
     catalog: Catalog,
@@ -174,9 +174,32 @@ fn history(state: State<'_, AppState>) -> Result<Vec<HistoryEntry>, String> {
     history::read(&state.history_file).map_err(|e| e.to_string())
 }
 
+/// The standard macOS menu with "Settings…" (⌘,) added to the app menu after "About".
+/// Windows gets no menu bar; settings stay reachable from the sidebar there.
+#[cfg(target_os = "macos")]
+fn app_menu(handle: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind, PredefinedMenuItem};
+    let menu = Menu::default(handle)?;
+    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
+        let settings = MenuItem::with_id(handle, SETTINGS_MENU_ID, "Settings…", true, Some("CmdOrCtrl+,"))?;
+        app_menu.insert_items(&[&settings, &PredefinedMenuItem::separator(handle)?], 2)?;
+    }
+    Ok(menu)
+}
+
+const SETTINGS_MENU_ID: &str = "settings";
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(app_menu);
+    builder
+        .on_menu_event(|app, event| {
+            if event.id() == SETTINGS_MENU_ID {
+                let _ = app.emit("open-settings", ());
+            }
+        })
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             #[cfg(target_os = "macos")]

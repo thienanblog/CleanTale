@@ -1,6 +1,8 @@
 // App shell: sidebar navigation, the macOS folder-grant gate, and shared data (rules, history).
 import { useEffect, useMemo, useState } from "react";
 import { History, Settings, Sparkles } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import { Logo } from "@/components/Logo";
 import { useI18n } from "@/i18n";
 import { api, type AccessStatus, type HistoryEntry, type Rule } from "@/lib/api";
 import { CleanScreen } from "@/screens/CleanScreen";
@@ -26,6 +28,14 @@ export default function App() {
     api.rules().then(setRules).catch((e) => setError(String(e)));
   }, []);
 
+  // "Settings…" (⌘,) in the macOS app menu.
+  useEffect(() => {
+    const unlisten = listen("open-settings", () => setScreen("settings"));
+    return () => {
+      unlisten.then((off) => off()).catch(() => {});
+    };
+  }, []);
+
   if (access === null) {
     return error ? <p className="p-6 text-sm text-destructive">{t.errorPrefix} {error}</p> : null;
   }
@@ -40,7 +50,10 @@ export default function App() {
   return (
     <div className="grid h-screen grid-cols-[180px_minmax(0,1fr)]">
       <nav className="flex flex-col gap-1 border-r bg-muted/40 p-3">
-        <p className="mb-3 px-2 font-medium">{t.appName}</p>
+        <div className="mb-3 flex items-center gap-2 px-1">
+          <Logo className="size-7" />
+          <p className="font-medium">{t.appName}</p>
+        </div>
         {nav.map((item) => (
           <button
             key={item.id}
