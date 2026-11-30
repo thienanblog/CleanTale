@@ -68,6 +68,9 @@ pub struct Rule {
     pub tier: Tier,
     #[serde(default)]
     pub review_above_bytes: Option<u64>,
+    /// Part of the quick scan ("app caches only"). A full scan covers every rule.
+    #[serde(default)]
+    pub quick: bool,
     pub title: Text,
     pub why: Text,
     #[serde(default)]
@@ -138,8 +141,8 @@ mod tests {
     #[test]
     fn builtin_catalog_parses() {
         let catalog = Catalog::builtin();
-        assert!(catalog.rule("mac.user-caches").is_some());
-        assert!(catalog.rule("mac.user-logs").is_some());
+        assert!(catalog.rule("mac.user-caches").is_some_and(|r| r.quick), "quick scan covers app caches");
+        assert!(catalog.rule("mac.user-logs").is_some_and(|r| !r.quick));
     }
 
     #[test]

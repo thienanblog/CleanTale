@@ -21,9 +21,9 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{Catalog, Grouping, Platform, Tier};
+use crate::catalog::{Catalog, Grouping, Platform, Rule, Tier};
 use crate::roots::Roots;
-use crate::scan::{self, RunningApps, ScanReport};
+use crate::scan::{self, Group, RunningApps, ScanReport};
 use crate::walk::{self, Identity, Item};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,18 +128,27 @@ pub fn clean(req: &Request) -> CleanReport {
     report
 }
 
-/// Checks a requested group against the catalog, the roots and the last scan, then plans it
-/// again. Returns the group folder (canonical), the age cutoff and the items to remove.
-fn prepare_group(req: &Request, id: &str) -> Result<(PathBuf, SystemTime, Vec<Item>), String> {
-    let scanned = req.last_scan.group(id).ok_or("not in the last scan")?;
-    let rule = req.catalog.rule(&scanned.rule_id).ok_or("unknown rule")?;
-    if rule.platform != req.platform {
+/// A group of the last scan whose folder was checked again just now.
+pub(crate) struct Resolved<'a> {
+    pub rule: &'a Rule,
+    pub scanned: &'a Group,
+    /// The group folder: canonical, a real directory, the same folder as at scan time.
+    pub dir: PathBuf,
+    pub dev: u64,
+}
+
+/// Checks a group id against the catalog, the roots and the last scan, and checks that its folder
+/// is still the real, canonical folder that was scanned. Shared by cleaning and read-only views.
+pub(crate) fn resolve_group<'a>(catalog: &'a Catalog, platform: Platform, roots: &Roots, last_scan: &'a ScanReport, id: &str) -> Result<Resolved<'a>, String> {
+    let scanned = last_scan.group(id).ok_or("not in the last scan")?;
+    let rule = catalog.rule(&scanned.rule_id).ok_or("unknown rule")?;
+    if rule.platform != platform {
         return Err("rule is for another platform".into());
     }
     if scan::group_id(rule, scanned.child.as_deref()) != id {
         return Err("group id does not match its rule".into());
     }
-    let root = req.roots.get(rule.root).ok_or("root is not available")?;
+    let root = roots.get(rule.root).ok_or("root is not available")?;
     let expected = match (rule.grouping, scanned.child.as_deref()) {
         (Grouping::Whole, None) => root.to_path_buf(),
         (Grouping::PerChild, Some(name)) => {
@@ -171,6 +180,18 @@ fn prepare_group(req: &Request, id: &str) -> Result<(PathBuf, SystemTime, Vec<It
     if (identity.dev, identity.ino) != (scanned_identity.dev, scanned_identity.ino) {
         return Err("folder was replaced since the scan".into());
     }
+    // A per-child group must sit on the root's volume (a disk mounted there is never cleaned).
+    let root_dev = std::fs::symlink_metadata(root).map(|m| Identity::of(&m).dev).map_err(|e| format!("cannot read root: {e}"))?;
+    if identity.dev != root_dev {
+        return Err("folder is on another volume".into());
+    }
+    Ok(Resolved { rule, scanned, dir: canonical, dev: identity.dev })
+}
+
+/// Checks a requested group (see [`resolve_group`]) and the running apps, then plans it again.
+/// Returns the group folder (canonical), the age cutoff and the items to remove.
+fn prepare_group(req: &Request, id: &str) -> Result<(PathBuf, SystemTime, Vec<Item>), String> {
+    let Resolved { rule, scanned, dir: canonical, .. } = resolve_group(req.catalog, req.platform, req.roots, req.last_scan, id)?;
     if scan::owner_running(scanned.child.as_deref(), &(req.running)()) {
         return Err("the app is running".into());
     }
