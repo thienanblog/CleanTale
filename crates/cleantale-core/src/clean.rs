@@ -7,7 +7,12 @@
 //! - The plan is made again at clean time with the current time, so files that changed since the
 //!   scan are kept.
 //! - Right before removal, each item's canonical path must equal the planned path (no symlink
-//!   swapped in on the way) and lie strictly inside the group folder.
+//!   swapped in on the way) and lie strictly inside the group folder, and a folder item must still
+//!   be old throughout.
+//!
+//! Residual risk: a process running as the same user could swap a folder for a symlink in the
+//! moment between these checks and the removal call. That needs malware already running as the
+//! user; Trash mode keeps even that case recoverable.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -100,6 +105,10 @@ pub fn clean(
         for item in plan.items {
             if let Err(reason) = verify_item(&item.path, &group_dir) {
                 report.failures.push(Failure { path: item.path, reason });
+                continue;
+            }
+            if item.is_dir && !walk::still_removable_as_one(&item.path, rule_cutoff) {
+                report.failures.push(Failure { path: item.path, reason: "changed while cleaning".into() });
                 continue;
             }
             match remover.remove(&item.path, item.is_dir, mode) {

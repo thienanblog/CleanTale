@@ -24,16 +24,18 @@ fn platform() -> Result<Platform, String> {
     Platform::current().ok_or_else(|| "This platform is not supported".to_string())
 }
 
-/// Lower-cased bundle identifiers of running apps (macOS). Cache folders named after one are
-/// skipped so we never pull files from under a running app.
+/// Names that identify running apps (macOS). Cache folders named after one are skipped so we
+/// never pull files from under a running app.
 #[cfg(target_os = "macos")]
 fn running_apps() -> RunningApps {
     use objc2_app_kit::NSWorkspace;
-    let apps = NSWorkspace::sharedWorkspace().runningApplications();
-    apps.iter()
-        .filter_map(|app| app.bundleIdentifier())
-        .map(|id| id.to_string().to_lowercase())
-        .collect()
+    let mut set = RunningApps::new();
+    for app in NSWorkspace::sharedWorkspace().runningApplications().iter() {
+        let id = app.bundleIdentifier().map(|s| s.to_string());
+        let name = app.localizedName().map(|s| s.to_string());
+        scan::add_running_app(&mut set, id.as_deref(), name.as_deref());
+    }
+    set
 }
 
 #[cfg(not(target_os = "macos"))]

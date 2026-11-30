@@ -46,6 +46,13 @@ pub fn plan_contents(dir: &Path, cutoff: SystemTime) -> Plan {
     walk(dir, cutoff, 0).plan
 }
 
+/// True when the folder and everything in it is still older than `cutoff`, with no symlinks or
+/// unreadable entries: the same test that let the planner remove it as one item.
+pub fn still_removable_as_one(dir: &Path, cutoff: SystemTime) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(dir) else { return false };
+    meta.file_type().is_dir() && is_old(&meta, cutoff) && walk(dir, cutoff, 0).complete
+}
+
 struct Walked {
     plan: Plan,
     /// True when everything below is planned and nothing was kept, skipped or unreadable.

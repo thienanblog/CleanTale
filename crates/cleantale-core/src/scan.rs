@@ -11,8 +11,22 @@ use crate::catalog::{Catalog, Grouping, Platform, Rule, Tier};
 use crate::roots::Roots;
 use crate::walk::{self, Plan};
 
-/// Lower-cased bundle identifiers of apps that are running now.
+/// Lower-cased names that identify apps running now: bundle ids, app names and the parts of a
+/// bundle id after its first segment (`com.google.Chrome` gives `google` and `chrome`). A cache
+/// folder whose name is one of these is skipped.
 pub type RunningApps = HashSet<String>;
+
+/// Adds the identifying names of one running app to `set`.
+pub fn add_running_app(set: &mut RunningApps, bundle_id: Option<&str>, name: Option<&str>) {
+    if let Some(id) = bundle_id {
+        let id = id.to_lowercase();
+        set.extend(id.split('.').skip(1).filter(|s| !s.is_empty()).map(str::to_string));
+        set.insert(id);
+    }
+    if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
+        set.insert(name.to_lowercase());
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,7 +40,7 @@ pub struct Group {
     pub tier: Tier,
     /// Selected in the UI by default (safe tier, not too large, owner app not running).
     pub preselected: bool,
-    /// The owning app (matched by bundle identifier) is running; cleaning skips the group.
+    /// The owning app is running (see [`RunningApps`]); cleaning skips the group.
     pub owner_running: bool,
     pub bytes: u64,
     pub files: u64,
@@ -64,7 +78,7 @@ pub fn group_id(rule: &Rule, child: Option<&str>) -> String {
     }
 }
 
-/// True when the group's folder name is the bundle identifier of a running app.
+/// True when the group's folder name identifies a running app (see [`RunningApps`]).
 pub fn owner_running(child: Option<&str>, running: &RunningApps) -> bool {
     child.is_some_and(|name| running.contains(&name.to_lowercase()))
 }

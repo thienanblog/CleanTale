@@ -21,7 +21,7 @@ export default function App() {
 
   useEffect(() => {
     api.rules().then((list) => setRules(new Map(list.map((r) => [r.id, r])))).catch((e) => setError(String(e)));
-    api.history().then(setHistory).catch(() => {});
+    api.history().then(setHistory).catch((e) => setError(String(e)));
   }, []);
 
   async function runScan() {
@@ -135,8 +135,8 @@ export default function App() {
         <section className="text-sm">
           <h2 className="mb-2 font-medium">Lịch sử dọn</h2>
           <ul className="space-y-1 text-muted-foreground">
-            {history.slice(0, 5).map((h) => (
-              <li key={h.at}>
+            {history.slice(0, 5).map((h, i) => (
+              <li key={`${h.at}-${i}`}>
                 {new Date(h.at * 1000).toLocaleString("vi-VN")} · {formatBytes(h.freedBytes)} · {h.removedFiles} file
               </li>
             ))}

@@ -354,3 +354,24 @@ fn duplicate_ids_are_cleaned_once() {
     assert_eq!(out.removed_items, 1);
     assert!(out.failures.is_empty());
 }
+
+#[test]
+fn caches_named_after_a_running_app_vendor_or_name_are_skipped() {
+    let f = Fixture::new();
+    for name in ["Google", "Microsoft Edge", "Homebrew"] {
+        write(&f.caches.join(name).join("old.bin"), 10);
+    }
+    age_tree(&f.caches, 48);
+    let mut running = RunningApps::new();
+    scan::add_running_app(&mut running, Some("com.google.Chrome"), Some("Google Chrome"));
+    scan::add_running_app(&mut running, Some("com.microsoft.edgemac"), Some("Microsoft Edge"));
+    let report = f.scan(&running);
+    assert!(report.group("t.caches:Google").unwrap().owner_running);
+    assert!(report.group("t.caches:Microsoft Edge").unwrap().owner_running);
+    assert!(!report.group("t.caches:Homebrew").unwrap().owner_running);
+    let rec = Recorder::default();
+    let out = f.clean(&report, &["t.caches:Google", "t.caches:Microsoft Edge", "t.caches:Homebrew"], &rec, &running);
+    assert_eq!(out.rejected.len(), 2);
+    assert_eq!(out.cleaned_groups, vec!["t.caches:Homebrew".to_string()]);
+    assert!(f.caches.join("Google/old.bin").exists());
+}
