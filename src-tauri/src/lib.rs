@@ -1,6 +1,7 @@
 //! Tauri shell around `cleantale-core`. The webview only ever sends group ids; every path comes
 //! from the built-in rule catalog and the resolved roots on this side.
 
+mod analysis;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -24,6 +25,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
     catalog: Catalog,
+    /// The space analyzer: its running walk, its tree and the other folder granted.
+    analysis: analysis::Analysis,
+    analysis_file: PathBuf,
     /// The in-memory scan. `clean` only accepts groups from a scan that finished here; the saved
     /// summary on disk is display-only and never loaded into it.
     session: ScanSession,
@@ -196,7 +200,7 @@ async fn scan(app: AppHandle, state: State<'_, AppState>, mode: Option<ScanMode>
     Ok(report)
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
@@ -328,8 +332,17 @@ pub fn run() {
             let data_dir = app.path().app_data_dir()?;
             #[cfg(target_os = "macos")]
             macos::restore_access(&data_dir);
+            let analysis = analysis::Analysis::default();
+            #[cfg(target_os = "macos")]
+            {
+                macos::restore_bookmark(&data_dir, macos::HOME_BOOKMARK);
+                *analysis.other.lock().unwrap_or_else(|e| e.into_inner()) =
+                    macos::restore_bookmark(&data_dir, macos::OTHER_BOOKMARK);
+            }
             app.manage(AppState {
                 catalog: Catalog::builtin(),
+                analysis,
+                analysis_file: data_dir.join("last-analysis.json"),
                 session: ScanSession::default(),
                 history_file: data_dir.join("history.jsonl"),
                 summary_file: data_dir.join("last-scan.json"),
@@ -350,7 +363,17 @@ pub fn run() {
             disk_space,
             clean,
             rules,
-            history
+            history,
+            analysis::analyze_targets,
+            analysis::analyze_grant,
+            analysis::analyze_start,
+            analysis::analyze_pause,
+            analysis::analyze_resume,
+            analysis::analyze_cancel,
+            analysis::analyze_list,
+            analysis::analyze_reveal,
+            analysis::analyze_trash,
+            analysis::analyze_last
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

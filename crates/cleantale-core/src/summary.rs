@@ -83,9 +83,15 @@ impl ScanSummary {
 
 /// Writes the summary atomically: a reader sees the old file or the new one, never half of one.
 pub fn save(file: &Path, summary: &ScanSummary) -> Result<(), Error> {
+    let text = serde_json::to_vec(summary).map_err(|e| Error::Summary(e.to_string()))?;
+    write_atomic(file, &text)
+}
+
+/// Writes `bytes` to `file` through a fresh temp file and a rename, so a reader never sees half a
+/// file.
+pub(crate) fn write_atomic(file: &Path, bytes: &[u8]) -> Result<(), Error> {
     let dir = file.parent().ok_or_else(|| Error::Summary("no parent folder".into()))?;
     std::fs::create_dir_all(dir)?;
-    let text = serde_json::to_vec(summary).map_err(|e| Error::Summary(e.to_string()))?;
     // A fresh name opened with create_new (O_EXCL): never follows a symlink planted at that name
     // and never shares a temp file with another writer.
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -95,7 +101,7 @@ pub fn save(file: &Path, summary: &ScanSummary) -> Result<(), Error> {
         .write(true)
         .create_new(true)
         .open(&tmp)
-        .and_then(|mut out| out.write_all(&text).and_then(|()| out.sync_all()))
+        .and_then(|mut out| out.write_all(bytes).and_then(|()| out.sync_all()))
         .and_then(|()| std::fs::rename(&tmp, file));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);

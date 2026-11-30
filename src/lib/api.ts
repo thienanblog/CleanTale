@@ -166,6 +166,94 @@ export function isScanCancelled(error: unknown): boolean {
   return error === SCAN_CANCELLED;
 }
 
+/** A folder the space analyzer can walk: the home folder, or the last other folder picked. */
+export interface AnalyzeTarget {
+  id: "home" | "other";
+  /** Folder name for display (never a full path). */
+  name: string;
+  /** Readable now; otherwise ask with `analyzeGrant` first. */
+  available: boolean;
+}
+
+export interface AnalysisResult {
+  /** Pass it back with every list, reveal and trash call. */
+  treeId: number;
+  target: "home" | "other";
+  rootName: string;
+  totalBytes: number;
+  files: number;
+  /** Symlinks, special files and mount points that were not entered. */
+  skipped: number;
+  /** Entries that could not be read (protected by macOS or no permission). */
+  errors: number;
+  durationMs: number;
+}
+
+/** Payload of the `analyze-progress` event. */
+export interface AnalyzeProgress {
+  generation: number;
+  files: number;
+  folders: number;
+  bytes: number;
+  /** Name of the folder just read. */
+  current: string;
+}
+
+/** Why an entry cannot be moved to the Trash from the analyzer. */
+export type Protection = "root" | "library" | "standardFolder" | "mediaLibrary" | "secrets" | "unreadable";
+
+export interface AnalyzeEntry {
+  id: number;
+  name: string;
+  kind: "dir" | "file";
+  bytes: number;
+  files: number;
+  /** Seconds since the Unix epoch. */
+  newestModified: number | null;
+  unreadable: boolean;
+  hasChildren: boolean;
+  /** Set when the entry cannot be moved to the Trash from here. */
+  protection: Protection | null;
+}
+
+export interface AnalyzeListing {
+  node: AnalyzeEntry;
+  /** From the analyzed folder down to this one. */
+  trail: { id: number; name: string }[];
+  /** Largest first. */
+  entries: AnalyzeEntry[];
+  /** Entries after the limit, added up. */
+  rest: { count: number; bytes: number; files: number };
+  /** Small files directly in this folder (no entries of their own). */
+  small: { count: number; bytes: number; files: number };
+}
+
+export interface AnalyzeTrashReport {
+  movedItems: number;
+  movedFiles: number;
+  freedBytes: number;
+  movedNames: string[];
+  rejected: { id: number; reason: string }[];
+  failures: { id: number; reason: string }[];
+}
+
+/** Saved summary of the last finished analysis. Display only. */
+export interface AnalysisSummary {
+  version: number;
+  at: number;
+  target: "home" | "other";
+  rootName: string;
+  totalBytes: number;
+  files: number;
+  durationMs: number;
+  entries: { name: string; kind: "dir" | "file"; bytes: number; files: number }[];
+}
+
+/** `api.analyzeStart` rejects with this after `api.analyzeCancel()`. */
+export const ANALYZE_CANCELLED = "analyze-cancelled";
+/** List, reveal and trash reject with this when the tree id is not the current analysis. */
+export const ANALYZE_STALE = "analyze-stale";
+
 export const api = {
   accessStatus: () => invoke<AccessStatus>("access_status"),
   requestAccess: (message: string, prompt: string) => invoke<GrantOutcome>("request_access", { message, prompt }),
@@ -196,6 +284,25 @@ export const api = {
    */
   clean: (groupIds: string[], scanId?: number) => invoke<CleanReport>("clean", { groupIds, scanId }),
   history: () => invoke<HistoryEntry[]>("history"),
+
+  analyzeTargets: () => invoke<AnalyzeTarget[]>("analyze_targets"),
+  /** Folder picker for "home" (must be the home folder) or "other" (any folder). */
+  analyzeGrant: (target: AnalyzeTarget["id"], message: string, prompt: string) =>
+    invoke<GrantOutcome>("analyze_grant", { target, message, prompt }),
+  /** One walk at a time; drops the previous tree. Rejects with ANALYZE_CANCELLED after a cancel. */
+  analyzeStart: (target: AnalyzeTarget["id"]) => invoke<AnalysisResult>("analyze_start", { target }),
+  analyzePause: () => invoke<boolean>("analyze_pause"),
+  analyzeResume: () => invoke<boolean>("analyze_resume"),
+  analyzeCancel: () => invoke<boolean>("analyze_cancel"),
+  /** One folder of the current tree; the analyzed folder itself when nodeId is omitted. */
+  analyzeList: (treeId: number, nodeId?: number, limit?: number) =>
+    invoke<AnalyzeListing>("analyze_list", { treeId, nodeId, limit }),
+  analyzeReveal: (treeId: number, nodeId: number) => invoke<void>("analyze_reveal", { treeId, nodeId }),
+  /** Always the Trash. Protected entries and anything changed since the walk are refused. */
+  analyzeTrash: (treeId: number, nodeIds: number[]) => invoke<AnalyzeTrashReport>("analyze_trash", { treeId, nodeIds }),
+  analyzeLast: () => invoke<AnalysisSummary | null>("analyze_last"),
+  onAnalyzeProgress: (handler: (progress: AnalyzeProgress) => void): Promise<UnlistenFn> =>
+    listen<AnalyzeProgress>("analyze-progress", (event) => handler(event.payload)),
 };
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];

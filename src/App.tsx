@@ -1,7 +1,7 @@
 // App shell: sidebar navigation (features on top, settings at the bottom), the macOS folder-grant
 // gate, and shared data (rules, history, the current scan).
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { FileText, History, LayoutGrid, Package, Settings } from "lucide-react";
+import { FileText, History, LayoutGrid, Package, PieChart, Settings } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { cn } from "cn";
 import { Logo } from "@/components/Logo";
@@ -10,10 +10,11 @@ import { isMac } from "@/lib/platform";
 import { useI18n } from "@/i18n";
 import { api, formatBytes, type AccessStatus, type HistoryEntry, type Rule } from "@/lib/api";
 import { useScanner } from "@/lib/scanner";
+import { AnalyzeScreen } from "@/screens/AnalyzeScreen";
 import { CleanScreen } from "@/screens/CleanScreen";
 import { HistoryScreen, Onboarding, SettingsScreen } from "@/screens/OtherScreens";
 
-/** "overview", "history", "settings", or "rule:<rule id>" for one rule's groups. */
+/** "overview", "space", "history", "settings", or "rule:<rule id>" for one rule's groups. */
 type View = string;
 
 export default function App() {
@@ -93,6 +94,7 @@ export default function App() {
 
         <NavSection label={t.navSectionClean}>
           <NavItem icon={<LayoutGrid />} label={t.navOverview} active={view === "overview"} onClick={() => setView("overview")} />
+          <NavItem icon={<PieChart />} label={t.navSpace} active={view === "space"} onClick={() => setView("space")} />
           {rules.map((r) => (
             <NavItem
               key={r.id}
@@ -143,6 +145,15 @@ export default function App() {
         {/* Kept mounted so the selection and hover state survive switching screens. */}
         <div className={isCleanView ? "min-h-0 flex-1" : "hidden"}>
           <CleanScreen scanner={scanner} rules={ruleMap} ruleFilter={ruleView} />
+        </div>
+        {/* Kept mounted so a running analysis and its result survive switching screens. */}
+        <div className={view === "space" ? "min-h-0 flex-1" : "hidden"}>
+          <AnalyzeScreen
+            onTrashed={() => {
+              refreshHistory();
+              scanner.refreshDisk();
+            }}
+          />
         </div>
         {view === "history" && <HistoryScreen history={history} />}
         {view === "settings" && <SettingsScreen rules={rules} access={access} onAccessChanged={refreshAccess} />}

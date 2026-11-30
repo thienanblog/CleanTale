@@ -6,7 +6,8 @@ source of truth for architecture, safety rules, workflow and privacy. `CLAUDE.md
 ## What CleanTale is
 
 A free, open-source (MIT) desktop app for macOS and Windows that finds app caches and logs that are
-safe to remove and moves them to the Trash / Recycle Bin. Everyday users are the audience, not only
+safe to remove and moves them to the Trash / Recycle Bin. Its space analysis shows what fills a folder
+the user grants (home or another), where chosen files can also go to the Trash. Everyday users are the audience, not only
 developers. It ships only through the Mac App Store and the Microsoft Store, so there is no
 self-updater. Product decisions and phases live in [docs/PLAN.md](docs/PLAN.md).
 
@@ -53,15 +54,22 @@ React UI ──invoke(group ids only)──▶ Tauri commands (src-tauri/src/lib
   running. Scanning never changes the disk.
 - **clean.rs**: takes group ids from the last scan, rebuilds each group path from catalog and roots,
   checks identity, growth, deny list and running apps, plans again, then verifies every item right
-  before removal. It must stay the only place that removes files.
+  before removal. It and `analyze::trash` are the only places that remove files.
+- **analyze.rs**: the space analyzer. Walks one folder the user granted (home or another folder)
+  read-only into a tree (no symlinks, no other volumes, other apps' containers not opened), and
+  moves chosen tree entries to the Trash under its own guards (see invariant 8).
 - **remover.rs**: Trash (macOS uses `NSFileManager`, which works in the sandbox) or delete (tests only).
-- **src-tauri/src/macos.rs**: the `~/Library` grant (open panel plus app-scoped security-scoped
-  bookmark restored at launch), running apps, app display names. AppKit calls run on the main thread.
+- **src-tauri/src/macos.rs**: the `~/Library` grant and the analyzer's home / other-folder grants
+  (open panel plus app-scoped security-scoped bookmarks restored at launch), running apps, app display
+  names, "Show in Finder". AppKit calls run on the main thread.
+- **src-tauri/src/analysis.rs**: analyzer commands. The webview sends a target ("home"/"other"),
+  the tree id and node ids; every path is resolved from the tree on the Rust side.
 
 ### Safety invariants (do not break; each one has tests)
 
-1. The webview sends group ids only. Paths always come from the catalog and the roots.
-2. The webview cannot request permanent deletion. `clean` always uses the Trash.
+1. The webview sends ids only (group ids, analyzer node ids). Paths always come from the catalog and the
+   roots, or from the analyzer tree built on the Rust side.
+2. The webview cannot request permanent deletion. `clean` and `analyze::trash` always use the Trash.
 3. Nothing outside a rule root is ever removed; the group folder and the root themselves are kept.
 4. Symlinks, mount points and special files are never touched anywhere. Cache folders directly under
    `~/Library/Caches` that are hidden, backup-like, Apple's own, updater staging or named after
@@ -70,8 +78,13 @@ React UI ──invoke(group ids only)──▶ Tauri commands (src-tauri/src/lib
    (its bundle id, a segment of the bundle id, or its display name) is skipped.
 6. Anything that changed between planning and removal is refused, not removed.
 7. A group that was replaced or grew past what the user reviewed is refused until a new scan.
+8. The analyzer only moves entries of the tree from the current run, after the user confirms the list.
+   It refuses the analyzed folder itself, anything inside `~/Library`, the home folder and its standard
+   folders themselves (Desktop, Documents, Downloads…), photo and music libraries, secret-looking folders,
+   anything holding one of those, unreadable folders, and any entry whose identity (or any parent's, up to
+   the root) changed since the walk. A saved analysis is display only.
 
-A change that touches `walk.rs`, `clean.rs`, `roots.rs`, `remover.rs` or the deny list needs a test that
+A change that touches `walk.rs`, `clean.rs`, `analyze.rs`, `roots.rs`, `remover.rs` or the deny list needs a test that
 proves the invariant still holds, and it counts as high risk in review.
 
 ### Platform notes
