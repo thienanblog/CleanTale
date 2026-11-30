@@ -86,14 +86,21 @@ pub fn save(file: &Path, summary: &ScanSummary) -> Result<(), Error> {
     let dir = file.parent().ok_or_else(|| Error::Summary("no parent folder".into()))?;
     std::fs::create_dir_all(dir)?;
     let text = serde_json::to_vec(summary).map_err(|e| Error::Summary(e.to_string()))?;
-    let tmp = file.with_extension("json.tmp");
-    {
-        let mut out = std::fs::File::create(&tmp)?;
-        out.write_all(&text)?;
-        out.sync_all()?;
+    // A fresh name opened with create_new (O_EXCL): never follows a symlink planted at that name
+    // and never shares a temp file with another writer.
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = file.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut out| out.write_all(&text).and_then(|()| out.sync_all()))
+        .and_then(|()| std::fs::rename(&tmp, file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, file)?;
-    Ok(())
+    Ok(written?)
 }
 
 /// The saved summary, or None when there is none or it cannot be read (corrupt or another
@@ -121,6 +128,25 @@ mod tests {
         summary.version = VERSION;
         save(&file, &summary).unwrap();
         assert_eq!(load(&file), Some(summary));
-        assert!(!file.with_extension("json.tmp").exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temp file left");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_never_writes_through_a_planted_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim.txt");
+        std::fs::write(&victim, b"keep me").unwrap();
+        let file = dir.path().join("last-scan.json");
+        // Plant links at temp names a writer might use.
+        for n in 0..4 {
+            let name = file.with_extension(format!("json.{}.{n}.tmp", std::process::id()));
+            std::os::unix::fs::symlink(&victim, name).unwrap();
+        }
+        let summary = ScanSummary::from_report(&ScanReport::default(), ScanMode::Full, vec![], 1);
+        for _ in 0..4 {
+            let _ = save(&file, &summary);
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
     }
 }

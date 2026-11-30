@@ -30,6 +30,9 @@ struct AppState {
     data_dir: PathBuf,
     history_file: PathBuf,
     summary_file: PathBuf,
+    /// Scan id of the last saved summary; held while saving so an older scan never overwrites a
+    /// newer summary.
+    saved_scan: Mutex<u64>,
 }
 
 /// Rejection message of a cancelled scan; `src/lib/api.ts` matches it.
@@ -181,9 +184,13 @@ async fn scan(app: AppHandle, state: State<'_, AppState>, mode: Option<ScanMode>
     };
     // A scan that could read none of its locations (no access yet) does not replace a useful one.
     if rule_ids.iter().any(|id| !report.unavailable_rules.contains(id)) {
-        let saved = ScanSummary::from_report(&report, mode, rule_ids, now_secs());
-        if let Err(e) = summary::save(&state.summary_file, &saved) {
-            eprintln!("saved scan: {e}");
+        let mut saved_scan = state.saved_scan.lock().unwrap_or_else(|e| e.into_inner());
+        if report.scan_id > *saved_scan {
+            let saved = ScanSummary::from_report(&report, mode, rule_ids, now_secs());
+            match summary::save(&state.summary_file, &saved) {
+                Ok(()) => *saved_scan = report.scan_id,
+                Err(e) => eprintln!("saved scan: {e}"),
+            }
         }
     }
     Ok(report)
@@ -245,12 +252,14 @@ fn disk_space(state: State<'_, AppState>) -> Result<DiskSpace, String> {
 
 /// Always moves to the Trash. The webview cannot ask for permanent deletion; if that is offered
 /// later it needs its own native confirmation bound to the reviewed selection.
+/// `scan_id` is the `scanId` of the report the selection was made on; a selection from an older
+/// scan is refused and leaves the current scan in place.
 #[tauri::command]
-async fn clean(state: State<'_, AppState>, group_ids: Vec<String>) -> Result<CleanReport, String> {
+async fn clean(state: State<'_, AppState>, group_ids: Vec<String>, scan_id: Option<u64>) -> Result<CleanReport, String> {
     let platform = platform()?;
-    // Take the scan out so a second clean needs a new scan. None while a scan runs or after one
-    // was cancelled.
-    let last_scan = state.session.take_for_clean().ok_or_else(|| "Scan again before cleaning".to_string())?;
+    // Take the scan out so a second clean needs a new scan. Refused while a scan runs, after one
+    // was cancelled, and for a selection made on another scan.
+    let last_scan = state.session.take_for_clean(scan_id).map_err(|reason| format!("Scan again before cleaning ({reason})"))?;
     let catalog = state.catalog.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
         clean::clean(&clean::Request {
@@ -324,6 +333,7 @@ pub fn run() {
                 session: ScanSession::default(),
                 history_file: data_dir.join("history.jsonl"),
                 summary_file: data_dir.join("last-scan.json"),
+                saved_scan: Mutex::new(0),
                 data_dir,
             });
             Ok(())

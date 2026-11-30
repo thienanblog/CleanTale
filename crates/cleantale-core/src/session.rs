@@ -7,7 +7,8 @@
 //! - Only one scan runs at a time.
 //! - A cancel that arrives at any moment before the scan's result is stored wins: the result is
 //!   thrown away. The check and the store happen under one lock.
-//! - Cleaning takes the report out, so every clean needs a new scan.
+//! - Cleaning takes the report out, so every clean needs a new scan, and it must name the scan
+//!   the selection came from: a selection made on an older scan is refused.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -100,7 +101,8 @@ impl ScanSession {
         }
         let current = inner.last_generation == ticket.generation;
         match result {
-            Ok(report) if current && !ticket.cancel.load(Ordering::Relaxed) => {
+            Ok(mut report) if current && !ticket.cancel.load(Ordering::Relaxed) => {
+                report.scan_id = ticket.generation;
                 inner.report = Some(report.clone());
                 Ok(report)
             }
@@ -108,13 +110,19 @@ impl ScanSession {
         }
     }
 
-    /// Takes the report for a clean; the next clean needs a new scan. None while a scan runs.
-    pub fn take_for_clean(&self) -> Option<ScanReport> {
+    /// Takes the report for a clean; the next clean needs a new scan. Refused while a scan runs,
+    /// when there is no report, and when `scan_id` names another scan than the current one (the
+    /// report is then left in place). `None` skips the scan check, for callers that predate it.
+    pub fn take_for_clean(&self, scan_id: Option<u64>) -> Result<ScanReport, &'static str> {
         let mut inner = self.lock();
         if inner.running.is_some() {
-            return None;
+            return Err("a scan is running");
         }
-        inner.report.take()
+        let report = inner.report.as_ref().ok_or("no scan")?;
+        if scan_id.is_some_and(|id| id != report.scan_id) {
+            return Err("the selection is from an older scan");
+        }
+        inner.report.take().ok_or("no scan")
     }
 
     /// Reads the current report without taking it (for read-only views such as a breakdown).
@@ -141,8 +149,8 @@ mod tests {
         assert!(!session.is_scanning());
         assert_eq!(session.with_report(|r| r.total_bytes), Some(5));
         assert_eq!(session.with_report(|r| r.total_bytes), Some(5), "reading does not take it");
-        assert_eq!(session.take_for_clean().unwrap().total_bytes, 5);
-        assert!(session.take_for_clean().is_none(), "a second clean needs a new scan");
+        assert_eq!(session.take_for_clean(Some(1)).unwrap().total_bytes, 5);
+        assert!(session.take_for_clean(None).is_err(), "a second clean needs a new scan");
     }
 
     #[test]
@@ -152,7 +160,7 @@ mod tests {
         session.finish(ticket, Ok(report(5))).unwrap();
         let _running = session.begin().unwrap();
         assert!(session.with_report(|_| ()).is_none());
-        assert!(session.take_for_clean().is_none(), "nothing to clean while a scan runs");
+        assert!(session.take_for_clean(None).is_err(), "nothing to clean while a scan runs");
     }
 
     #[test]
@@ -165,7 +173,7 @@ mod tests {
         assert!(session.cancel());
         assert!(ticket.cancel_flag().load(Ordering::Relaxed));
         assert_eq!(session.finish(ticket, Err(Cancelled)).unwrap_err(), Cancelled);
-        assert!(session.take_for_clean().is_none());
+        assert!(session.take_for_clean(None).is_err());
         assert!(!session.cancel(), "nothing left to cancel");
     }
 
@@ -176,7 +184,20 @@ mod tests {
         // The scan completed, but the user pressed cancel before the result was stored.
         session.cancel();
         assert_eq!(session.finish(ticket, Ok(report(5))).unwrap_err(), Cancelled);
-        assert!(session.take_for_clean().is_none());
+        assert!(session.take_for_clean(None).is_err());
+    }
+
+    #[test]
+    fn a_selection_from_an_older_scan_is_refused_and_keeps_the_new_report() {
+        let session = ScanSession::default();
+        let a = session.begin().unwrap();
+        let a_id = session.finish(a, Ok(report(5))).unwrap().scan_id;
+        let b = session.begin().unwrap();
+        let b_id = session.finish(b, Ok(report(7))).unwrap().scan_id;
+        assert_ne!(a_id, b_id);
+        assert!(session.take_for_clean(Some(a_id)).is_err());
+        assert_eq!(session.with_report(|r| r.total_bytes), Some(7), "the newer scan stays");
+        assert_eq!(session.take_for_clean(Some(b_id)).unwrap().total_bytes, 7);
     }
 
     #[test]

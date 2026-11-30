@@ -565,7 +565,7 @@ fn a_cancelled_scan_in_a_session_leaves_nothing_to_clean() {
     session.cancel();
     let result = f.scan_scope(&Scope::full(), &Options { cancel: Some(&flag), progress: None });
     assert!(session.finish(second, result).is_err());
-    let report = session.take_for_clean().unwrap_or_default();
+    let report = session.take_for_clean(None).unwrap_or_default();
     let rec = Recorder::default();
     let out = f.clean(&report, &["t.caches:com.example.one", "t.logs"], &rec, &none());
     assert_eq!(out.rejected.len(), 2, "{out:?}");
@@ -691,4 +691,29 @@ fn breakdown_is_read_only() {
     }
     assert_eq!(f.scan(&none()).total_bytes, before);
     assert!(f.caches.join("com.example.one/a.bin").exists());
+}
+
+#[test]
+fn a_selection_from_an_older_scan_cannot_clean_a_replaced_folder() {
+    let f = Fixture::new();
+    f.populate();
+    let session = ScanSession::default();
+    let run = |session: &ScanSession| {
+        let ticket = session.begin().unwrap();
+        let flag = ticket.cancel_flag();
+        let result = f.scan_scope(&Scope::full(), &Options { cancel: Some(&flag), progress: None });
+        session.finish(ticket, result).unwrap()
+    };
+    let a = run(&session);
+    // The folder is replaced, then a second scan finishes before the first selection arrives.
+    std::fs::remove_dir_all(f.caches.join("com.example.one")).unwrap();
+    write(&f.caches.join("com.example.one/replacement.bin"), 100);
+    age_tree(&f.caches.join("com.example.one"), 48);
+    let b = run(&session);
+    assert!(b.group("t.caches:com.example.one").is_some());
+    assert!(session.take_for_clean(Some(a.scan_id)).is_err(), "selection from scan A refused");
+    assert!(f.caches.join("com.example.one/replacement.bin").exists());
+    // The newer scan is still there for a selection made on it.
+    let current = session.take_for_clean(Some(b.scan_id)).unwrap();
+    assert_eq!(current.scan_id, b.scan_id);
 }

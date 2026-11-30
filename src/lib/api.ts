@@ -45,6 +45,8 @@ export interface Group {
 }
 
 export interface ScanReport {
+  /** Pass it to `api.clean` so a selection from an older scan is refused. */
+  scanId: number;
   groups: Group[];
   totalBytes: number;
   durationMs: number;
@@ -188,8 +190,11 @@ export const api = {
    */
   onScanProgress: (handler: (progress: ScanProgress) => void): Promise<UnlistenFn> =>
     listen<ScanProgress>("scan-progress", (event) => handler(event.payload)),
-  /** Always moves to the Trash; the backend does not accept a mode from the UI. */
-  clean: (groupIds: string[]) => invoke<CleanReport>("clean", { groupIds }),
+  /**
+   * Always moves to the Trash; the backend does not accept a mode from the UI. Pass the
+   * `scanId` of the report the selection was made on: a selection from an older scan is refused.
+   */
+  clean: (groupIds: string[], scanId?: number) => invoke<CleanReport>("clean", { groupIds, scanId }),
   history: () => invoke<HistoryEntry[]>("history"),
 };
 

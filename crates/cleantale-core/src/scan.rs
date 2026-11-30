@@ -168,6 +168,9 @@ pub struct Group {
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanReport {
+    /// Set by [`crate::session::ScanSession`] when the scan is stored; `clean` must name it, so a
+    /// selection made on an older scan cannot be applied to a newer one.
+    pub scan_id: u64,
     pub groups: Vec<Group>,
     pub total_bytes: u64,
     pub duration_ms: u64,
@@ -235,9 +238,14 @@ pub fn scan_rules(rules: &[&Rule], roots: &Roots, running: &RunningApps, now: Sy
         .into_par_iter()
         .map(|(index, child, path)| {
             let rule = rules[index];
+            // The folder's identity is read before the walk and checked after it, so a folder
+            // replaced mid-walk never pairs one folder's sizes with another folder's identity.
+            let before = std::fs::symlink_metadata(&path).ok().map(|m| Identity::of(&m));
             let plan = walk::plan_contents_until(&path, cutoff(rule, now), cancel)?;
-            let group = make_group(rule, child, path, &plan, running);
-            let keep = group.items > 0 && group.bytes > 0;
+            let after = std::fs::symlink_metadata(&path).ok().map(|m| Identity::of(&m));
+            let same = before.is_some_and(|b| after.is_some_and(|a| (a.dev, a.ino, a.is_dir) == (b.dev, b.ino, b.is_dir)));
+            let group = make_group(rule, child, path, &plan, running, before.filter(|_| same));
+            let keep = same && group.items > 0 && group.bytes > 0;
             let found = if keep { bytes_found.fetch_add(group.bytes, Ordering::Relaxed) + group.bytes } else { bytes_found.load(Ordering::Relaxed) };
             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
             if let Some(progress) = options.progress {
@@ -264,6 +272,7 @@ fn group_targets(rule: &Rule, root: &Path) -> Result<Vec<(Option<String>, PathBu
     match rule.grouping {
         Grouping::Whole => Ok(vec![(None, root.to_path_buf())]),
         Grouping::PerChild => {
+            let root_dev = Identity::of(&std::fs::symlink_metadata(root).map_err(|_| ())?).dev;
             let entries = std::fs::read_dir(root).map_err(|_| ())?;
             let mut out = Vec::new();
             for entry in entries.flatten() {
@@ -273,7 +282,8 @@ fn group_targets(rule: &Rule, root: &Path) -> Result<Vec<(Option<String>, PathBu
                 }
                 let path = entry.path();
                 let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-                if meta.file_type().is_dir() {
+                // A volume mounted directly under the root is not a cache folder: never a group.
+                if meta.file_type().is_dir() && Identity::of(&meta).dev == root_dev {
                     out.push((Some(name), path));
                 }
             }
@@ -282,11 +292,10 @@ fn group_targets(rule: &Rule, root: &Path) -> Result<Vec<(Option<String>, PathBu
     }
 }
 
-fn make_group(rule: &Rule, child: Option<String>, path: PathBuf, plan: &Plan, running: &RunningApps) -> Group {
+fn make_group(rule: &Rule, child: Option<String>, path: PathBuf, plan: &Plan, running: &RunningApps, dir_identity: Option<Identity>) -> Group {
     let owner_running = owner_running(child.as_deref(), running);
     let too_large = rule.review_above_bytes.is_some_and(|limit| plan.bytes > limit);
     let tier = if too_large { Tier::Review } else { rule.tier };
-    let dir_identity = std::fs::symlink_metadata(&path).ok().map(|m| Identity::of(&m));
     Group {
         dir_identity,
         id: group_id(rule, child.as_deref()),

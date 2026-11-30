@@ -180,6 +180,11 @@ pub(crate) fn resolve_group<'a>(catalog: &'a Catalog, platform: Platform, roots:
     if (identity.dev, identity.ino) != (scanned_identity.dev, scanned_identity.ino) {
         return Err("folder was replaced since the scan".into());
     }
+    // A per-child group must sit on the root's volume (a disk mounted there is never cleaned).
+    let root_dev = std::fs::symlink_metadata(root).map(|m| Identity::of(&m).dev).map_err(|e| format!("cannot read root: {e}"))?;
+    if identity.dev != root_dev {
+        return Err("folder is on another volume".into());
+    }
     Ok(Resolved { rule, scanned, dir: canonical, dev: identity.dev })
 }
 
