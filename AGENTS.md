@@ -26,7 +26,8 @@ third-party app, permanent deletion from the UI, network calls, telemetry.
 | `docs/PLAN.md` | Decisions, phases, open items. Update it in the same PR when a decision changes. |
 | `docs/research/` | Dated spike and research reports (`YYYY-MM-DD-topic.md`). |
 | `spikes/` | Throwaway experiments. Never imported by the app. |
-| `scripts/` | Repository tooling, including the privacy check. |
+| `scripts/` | Repository tooling: the privacy check and `install-local.sh` (installs the app into `~/Applications`). |
+| `public/` | Static files served to the webview, such as `logo.png` (the app icon shown in the UI). |
 
 ## Architecture
 
@@ -95,6 +96,13 @@ pnpm build                                             # type-check and build th
 cargo run -p cleantale-core --example scan --release   # read-only scan of this machine
 scripts/check-privacy.sh                               # privacy check (also runs as pre-commit hook)
 git config core.hooksPath .githooks                    # enable the hooks once per clone
+```
+
+Install the app for daily use (release build, App Sandbox, ad-hoc signed, not notarized) into
+`~/Applications/CleanTale.app`, replacing the earlier copy:
+
+```sh
+scripts/install-local.sh
 ```
 
 Sandboxed test build (ad-hoc signed, same entitlements as the store build):
@@ -166,5 +174,9 @@ Also:
 4. Review: `/code-review high` for every change; changes to the cleaning engine are high risk and also
    get an adversarial second review focused on wrong-file deletion.
 5. Merge into `main` and delete the branch.
+6. From the updated `main`, run `scripts/install-local.sh` so `~/Applications/CleanTale.app` always
+   matches `main` and can be used right away. Every task ends with this step, including UI-only and
+   docs changes that touch the app. Signing with the developer identity and notarization happen only
+   when publishing to the Mac App Store.
 
 The user-facing app has no telemetry and no network access. Keep it that way.

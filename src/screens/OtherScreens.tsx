@@ -4,7 +4,10 @@ import { getVersion } from "@tauri-apps/api/app";
 import { Button } from "@/components/ui/button";
 import { useI18n, type Lang } from "@/i18n";
 import { api, formatBytes, type AccessStatus, type HistoryEntry, type Rule } from "@/lib/api";
-import { FolderOpen } from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Logo } from "@/components/Logo";
+import { useTheme, type Theme } from "@/theme";
+import { Monitor, Moon, Sun } from "lucide-react";
 
 export function HistoryScreen({ history }: { history: HistoryEntry[] }) {
   const { t, lang } = useI18n();
@@ -59,7 +62,7 @@ export function Onboarding({ onGranted }: { onGranted: () => void }) {
   const { grant, message, busy } = useGrant(onGranted);
   return (
     <div className="flex h-screen flex-col items-center justify-center gap-4 p-8 text-center">
-      <FolderOpen className="size-10 text-muted-foreground" aria-hidden />
+      <Logo className="size-20" />
       <div className="max-w-md space-y-2">
         <h1 className="text-lg font-medium">{t.onboardTitle}</h1>
         <p className="text-sm text-muted-foreground">{t.onboardBody}</p>
@@ -74,60 +77,102 @@ export function Onboarding({ onGranted }: { onGranted: () => void }) {
 
 export function SettingsScreen(props: { rules: Rule[]; access: AccessStatus | null; onAccessChanged: () => void }) {
   const { t, lang, setLang } = useI18n();
+  const { theme, setTheme } = useTheme();
   const [version, setVersion] = useState("");
   const { grant, message, busy } = useGrant(props.onAccessChanged);
   useEffect(() => {
     getVersion().then(setVersion).catch(() => setVersion(""));
   }, []);
 
+  const themes: { id: Theme; label: string; icon: React.ReactNode }[] = [
+    { id: "system", label: t.themeSystem, icon: <Monitor className="size-3.5" aria-hidden /> },
+    { id: "light", label: t.themeLight, icon: <Sun className="size-3.5" aria-hidden /> },
+    { id: "dark", label: t.themeDark, icon: <Moon className="size-3.5" aria-hidden /> },
+  ];
+
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-4">
       <h1 className="text-lg font-medium">{t.settingsTitle}</h1>
+      <Tabs defaultValue="general">
+        <TabsList>
+          <TabsTrigger value="general">{t.tabGeneral}</TabsTrigger>
+          <TabsTrigger value="access">{t.tabAccess}</TabsTrigger>
+          <TabsTrigger value="rules">{t.tabRules}</TabsTrigger>
+          <TabsTrigger value="about">{t.tabAbout}</TabsTrigger>
+        </TabsList>
 
-      <section className="space-y-2">
-        <h2 className="text-sm font-medium">{t.language}</h2>
-        <div className="flex gap-2">
-          {(["vi", "en"] as Lang[]).map((l) => (
-            <Button key={l} variant={lang === l ? "default" : "outline"} size="sm" onClick={() => setLang(l)}>
-              {l === "vi" ? "Tiếng Việt" : "English"}
-            </Button>
-          ))}
-        </div>
-      </section>
+        <TabsContent value="general" className="flex flex-col gap-6">
+          <section className="space-y-2">
+            <h2 className="text-sm font-medium">{t.language}</h2>
+            <div className="flex gap-2">
+              {(["vi", "en"] as Lang[]).map((l) => (
+                <Button key={l} variant={lang === l ? "default" : "outline"} size="sm" onClick={() => setLang(l)}>
+                  {l === "vi" ? "Tiếng Việt" : "English"}
+                </Button>
+              ))}
+            </div>
+          </section>
+          <section className="space-y-2">
+            <h2 className="text-sm font-medium">{t.appearance}</h2>
+            <div className="flex gap-2">
+              {themes.map((item) => (
+                <Button
+                  key={item.id}
+                  variant={theme === item.id ? "default" : "outline"}
+                  size="sm"
+                  onClick={() => setTheme(item.id)}
+                >
+                  {item.icon}
+                  {item.label}
+                </Button>
+              ))}
+            </div>
+          </section>
+        </TabsContent>
 
-      {props.access?.sandboxed && (
-        <section className="space-y-2">
-          <h2 className="text-sm font-medium">{t.access}</h2>
-          <div className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
-            <span>{props.access.ready ? t.accessReady : t.accessNeeded}</span>
-            <Button size="sm" variant="outline" onClick={grant} disabled={busy}>
-              {props.access.ready ? t.regrant : t.grant}
-            </Button>
+        <TabsContent value="access" className="space-y-2">
+          {props.access?.sandboxed ? (
+            <>
+              <div className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
+                <span>{props.access.ready ? t.accessReady : t.accessNeeded}</span>
+                <Button size="sm" variant="outline" onClick={grant} disabled={busy}>
+                  {props.access.ready ? t.regrant : t.grant}
+                </Button>
+              </div>
+              {message && <p className="text-sm text-destructive">{message}</p>}
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">{t.accessNotNeeded}</p>
+          )}
+          <p className="text-xs text-muted-foreground">{t.neverTouched}</p>
+        </TabsContent>
+
+        <TabsContent value="rules">
+          <ul className="divide-y rounded-lg border text-sm">
+            {props.rules.map((r) => (
+              <li key={r.id} className="px-3 py-2">
+                <p>{r.title[lang]}</p>
+                <p className="text-xs text-muted-foreground">
+                  {r.why[lang]} {t.ruleAge(r.min_age_hours)}.
+                </p>
+              </li>
+            ))}
+          </ul>
+        </TabsContent>
+
+        <TabsContent value="about" className="flex flex-col items-start gap-3 text-sm">
+          <div className="flex items-center gap-3">
+            <Logo className="size-14" />
+            <div>
+              <p className="text-base font-medium">{t.appName}</p>
+              <p className="text-muted-foreground">{t.tagline}</p>
+              {version && <p className="text-xs text-muted-foreground">{t.version(version)}</p>}
+            </div>
           </div>
-          {message && <p className="text-sm text-destructive">{message}</p>}
-        </section>
-      )}
-
-      <section className="space-y-2">
-        <h2 className="text-sm font-medium">{t.rulesTitle}</h2>
-        <ul className="divide-y rounded-lg border text-sm">
-          {props.rules.map((r) => (
-            <li key={r.id} className="px-3 py-2">
-              <p>{r.title[lang]}</p>
-              <p className="text-xs text-muted-foreground">
-                {r.why[lang]} {t.ruleAge(r.min_age_hours)}.
-              </p>
-            </li>
-          ))}
-        </ul>
-      </section>
-
-      <section className="space-y-1 text-sm">
-        <h2 className="font-medium">{t.about}</h2>
-        {version && <p className="text-muted-foreground">{t.version(version)}</p>}
-        <p className="text-muted-foreground">{t.privacy}</p>
-        <p className="text-muted-foreground">{t.updates}</p>
-      </section>
+          <p className="text-muted-foreground">{t.privacy}</p>
+          <p className="text-muted-foreground">{t.updates}</p>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }
