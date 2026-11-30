@@ -22,7 +22,7 @@ third-party app, permanent deletion from the UI, network calls, telemetry.
 | `crates/cleantale-core/tests/engine.rs` | End-to-end safety tests on temp folders. |
 | `crates/cleantale-core/examples/scan.rs` | Read-only scan of the current machine (never removes). |
 | `src-tauri/` | Tauri 2 shell: commands (`src/lib.rs`), macOS glue (`src/macos.rs`), entitlements, config. |
-| `src/` | React + TypeScript + Tailwind + shadcn/ui. `lib/api.ts` (typed commands), `i18n.tsx` (vi/en), `screens/`. |
+| `src/` | React + TypeScript + Tailwind + Radix primitives. `index.css` (design tokens), `components/ui/` (own components), `lib/api.ts` (typed commands), `lib/scanner.ts` (scan state), `i18n.tsx` (vi/en), `screens/`. |
 | `docs/PLAN.md` | Decisions, phases, open items. Update it in the same PR when a decision changes. |
 | `docs/research/` | Dated spike and research reports (`YYYY-MM-DD-topic.md`). |
 | `spikes/` | Throwaway experiments. Never imported by the app. |
@@ -116,7 +116,9 @@ pnpm tauri build --debug --bundles app --config '{"bundle":{"macOS":{"signingIde
 - Code, comments, commit messages and repository docs are in English. UI text lives in
   `src/i18n.tsx` and every string exists in both Vietnamese and English.
 - UI copy says what the app does: "move to Trash", "app caches". Never "speed up", "boost", "virus".
-- Keep the UI on shadcn/ui components and Tailwind tokens; no new UI library without a reason in the PR.
+- Build the UI from our own components in `src/components/ui/` (Radix primitives underneath) and the design
+  tokens in `src/index.css` (`bg-surface`, `text-ink-3`, `chart-1`…); never raw colors in screens. No shadcn/ui
+  and no new UI library without a reason in the PR. Charts are plain SVG (`components/Donut.tsx`).
 - Rules: add or change them in `rules.toml` with a `why` text in both languages and a test in
   `catalog.rs` or `tests/engine.rs`. Prefer adding to the deny list over widening a rule.
   Do not copy rules from GPL projects such as BleachBit.

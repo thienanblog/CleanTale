@@ -1,20 +1,24 @@
-// App shell: sidebar navigation, the macOS folder-grant gate, and shared data (rules, history).
-import { useEffect, useMemo, useState } from "react";
-import { History, Settings, Sparkles } from "lucide-react";
+// App shell: sidebar navigation (features on top, settings at the bottom), the macOS folder-grant
+// gate, and shared data (rules, history, the current scan).
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { FileText, History, LayoutGrid, Package, Settings } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
+import { cn } from "cn";
 import { Logo } from "@/components/Logo";
 import { TitleBarDragRegion } from "@/components/TitleBar";
 import { isMac } from "@/lib/platform";
 import { useI18n } from "@/i18n";
-import { api, type AccessStatus, type HistoryEntry, type Rule } from "@/lib/api";
+import { api, formatBytes, type AccessStatus, type HistoryEntry, type Rule } from "@/lib/api";
+import { useScanner } from "@/lib/scanner";
 import { CleanScreen } from "@/screens/CleanScreen";
 import { HistoryScreen, Onboarding, SettingsScreen } from "@/screens/OtherScreens";
 
-type Screen = "clean" | "history" | "settings";
+/** "overview", "history", "settings", or "rule:<rule id>" for one rule's groups. */
+type View = string;
 
 export default function App() {
-  const { t } = useI18n();
-  const [screen, setScreen] = useState<Screen>("clean");
+  const { t, lang } = useI18n();
+  const [view, setView] = useState<View>("overview");
   const [access, setAccess] = useState<AccessStatus | null>(null);
   const [rules, setRules] = useState<Rule[]>([]);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
@@ -23,6 +27,7 @@ export default function App() {
 
   const refreshAccess = () => api.accessStatus().then(setAccess).catch((e) => setError(String(e)));
   const refreshHistory = () => api.history().then(setHistory).catch((e) => setError(String(e)));
+  const scanner = useScanner(setError, refreshHistory);
 
   useEffect(() => {
     refreshAccess();
@@ -32,17 +37,24 @@ export default function App() {
 
   // "Settings…" (⌘,) in the macOS app menu.
   useEffect(() => {
-    const unlisten = listen("open-settings", () => setScreen("settings"));
+    const unlisten = listen("open-settings", () => setView("settings"));
     return () => {
       unlisten.then((off) => off()).catch(() => {});
     };
   }, []);
 
+  // Space per rule for the sidebar counts.
+  const bytesByRule = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const g of scanner.scan?.groups ?? []) m.set(g.ruleId, (m.get(g.ruleId) ?? 0) + g.bytes);
+    return m;
+  }, [scanner.scan]);
+
   if (access === null) {
     return (
       <>
         <TitleBarDragRegion />
-        {error && <p className={`p-6 text-sm text-destructive ${isMac ? "pt-10" : ""}`}>{t.errorPrefix} {error}</p>}
+        {error && <p className={`p-6 text-sm text-danger ${isMac ? "pt-10" : ""}`}>{t.errorPrefix} {error}</p>}
       </>
     );
   }
@@ -54,49 +66,91 @@ export default function App() {
       </>
     );
 
-  const nav: { id: Screen; label: string; icon: React.ReactNode }[] = [
-    { id: "clean", label: t.navClean, icon: <Sparkles className="size-4" aria-hidden /> },
-    { id: "history", label: t.navHistory, icon: <History className="size-4" aria-hidden /> },
-    { id: "settings", label: t.navSettings, icon: <Settings className="size-4" aria-hidden /> },
-  ];
+  const ruleCount = (id: string) => (scanner.scan ? formatBytes(bytesByRule.get(id) ?? 0, lang) : undefined);
+  const ruleView = view.startsWith("rule:") ? view.slice(5) : null;
+  const isCleanView = view === "overview" || ruleView !== null;
 
   return (
-    <div className="grid h-screen grid-cols-[180px_minmax(0,1fr)]">
+    <div className="grid h-screen grid-cols-[224px_minmax(0,1fr)] bg-canvas">
       <TitleBarDragRegion />
-      <nav className={`flex flex-col gap-1 border-r bg-muted/40 p-3 ${isMac ? "pt-10" : ""}`}>
+      <nav className={cn("flex min-h-0 flex-col border-r bg-sidebar px-3 pb-3", isMac ? "pt-11" : "pt-4")}>
         {/* The macOS title bar shows no text, so the sidebar names the app. Windows already shows
             the name in its native title bar, so only the logo appears here. */}
-        <div className="mb-3 flex items-center gap-2 px-1">
+        <div className="mb-2 flex items-center gap-2.5 px-2">
           <Logo className="size-7" />
-          {isMac ? <p className="font-medium">{t.appName}</p> : <span className="sr-only">{t.appName}</span>}
+          {isMac ? <p className="text-[15px] font-bold">{t.appName}</p> : <span className="sr-only">{t.appName}</span>}
         </div>
-        {nav.map((item) => (
-          <button
-            key={item.id}
-            onClick={() => setScreen(item.id)}
-            aria-current={screen === item.id ? "page" : undefined}
-            className={`flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm ${
-              screen === item.id ? "bg-accent font-medium" : "text-muted-foreground hover:bg-accent/60"
-            }`}
-          >
-            {item.icon}
-            {item.label}
-          </button>
-        ))}
+
+        <NavSection label={t.navSectionClean}>
+          <NavItem icon={<LayoutGrid />} label={t.navOverview} active={view === "overview"} onClick={() => setView("overview")} />
+          {rules.map((r) => (
+            <NavItem
+              key={r.id}
+              icon={r.root === "user-logs" ? <FileText /> : <Package />}
+              label={r.title[lang]}
+              count={ruleCount(r.id)}
+              active={ruleView === r.id}
+              onClick={() => setView(`rule:${r.id}`)}
+            />
+          ))}
+        </NavSection>
+        <NavSection label={t.navSectionActivity}>
+          <NavItem icon={<History />} label={t.navHistory} active={view === "history"} onClick={() => setView("history")} />
+        </NavSection>
+
+        <div className="flex-1" />
+        <div className="border-t pt-2">
+          <NavItem
+            icon={<Settings />}
+            label={t.navSettings}
+            count={isMac ? "⌘," : undefined}
+            active={view === "settings"}
+            onClick={() => setView("settings")}
+          />
+        </div>
       </nav>
-      <main className={`overflow-y-auto p-6 ${isMac ? "pt-10" : ""}`}>
+
+      <main className="flex min-h-0 min-w-0 flex-col">
         {error && (
-          <p className="mb-4 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+          <p className={cn("mx-7 mb-0 rounded-md bg-danger-soft p-3 text-sm text-danger", isMac ? "mt-9" : "mt-4")}>
             {t.errorPrefix} {error}
           </p>
         )}
-        {/* Kept mounted so the scan survives switching screens. */}
-        <div className={screen === "clean" ? "h-full" : "hidden"}>
-          <CleanScreen rules={ruleMap} onHistoryChanged={refreshHistory} onError={setError} />
+        {/* Kept mounted so the selection and hover state survive switching screens. */}
+        <div className={isCleanView ? "min-h-0 flex-1" : "hidden"}>
+          <CleanScreen scanner={scanner} rules={ruleMap} ruleFilter={ruleView} />
         </div>
-        {screen === "history" && <HistoryScreen history={history} />}
-        {screen === "settings" && <SettingsScreen rules={rules} access={access} onAccessChanged={refreshAccess} />}
+        {view === "history" && <HistoryScreen history={history} />}
+        {view === "settings" && <SettingsScreen rules={rules} access={access} onAccessChanged={refreshAccess} />}
       </main>
     </div>
+  );
+}
+
+function NavSection({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <p className="mx-2.5 mt-5 mb-1.5 text-[11px] font-semibold tracking-wider text-ink-3 uppercase">{label}</p>
+      {children}
+    </div>
+  );
+}
+
+function NavItem(props: { icon: ReactNode; label: string; count?: string; active: boolean; onClick: () => void }) {
+  return (
+    <button
+      onClick={props.onClick}
+      aria-current={props.active ? "page" : undefined}
+      className={cn(
+        "flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13.5px] transition-colors [&>svg]:size-4 [&>svg]:shrink-0",
+        props.active
+          ? "bg-surface font-semibold text-ink shadow-raised"
+          : "text-ink-2 hover:bg-surface/60",
+      )}
+    >
+      {props.icon}
+      <span className="min-w-0 flex-1 truncate">{props.label}</span>
+      {props.count && <span className="text-xs font-medium text-ink-3 tabular-nums">{props.count}</span>}
+    </button>
   );
 }
