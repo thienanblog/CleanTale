@@ -144,7 +144,7 @@ export interface Breakdown {
   entries: BreakdownEntry[];
   /** Everything after the limit, added up. */
   rest: { count: number; bytes: number; files: number };
-  /** Symlinks, special files and mount points (never entered). */
+  /** Symlinks, special files and mount points anywhere in the group (never entered). */
   skipped: number;
   errors: number;
 }
@@ -182,7 +182,10 @@ export const api = {
   /** Top direct entries of a group from the current scan (default 20, at most 200). */
   groupBreakdown: (groupId: string, limit?: number) => invoke<Breakdown>("group_breakdown", { groupId, limit }),
   diskSpace: () => invoke<DiskSpace>("disk_space"),
-  /** Listens for scan progress; call the returned function to stop. */
+  /**
+   * Listens for scan progress (throttled, `done` only increases). A scan with nothing to measure
+   * sends no event; the `scan` promise is what ends a scan. Call the returned function to stop.
+   */
   onScanProgress: (handler: (progress: ScanProgress) => void): Promise<UnlistenFn> =>
     listen<ScanProgress>("scan-progress", (event) => handler(event.payload)),
   /** Always moves to the Trash; the backend does not accept a mode from the UI. */

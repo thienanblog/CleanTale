@@ -49,7 +49,7 @@ pub struct Breakdown {
     pub entries: Vec<Entry>,
     /// Everything after the limit, added up.
     pub rest: Rest,
-    /// Symlinks, special files and mount points directly in the group (never entered).
+    /// Symlinks, special files and mount points anywhere in the group (never entered).
     pub skipped: u64,
     /// Entries that could not be read.
     pub errors: u64,

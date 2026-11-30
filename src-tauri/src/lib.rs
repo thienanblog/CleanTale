@@ -156,13 +156,15 @@ async fn scan(app: AppHandle, state: State<'_, AppState>, mode: Option<ScanMode>
     let cancel = ticket.cancel_flag();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let rules = scope.rules(&catalog, platform).unwrap_or_default();
-        let last_emit = Mutex::new(None::<Instant>);
+        // (time of the last event, its `done`): workers report out of order, so older counts
+        // are dropped and the bar never steps back.
+        let last_emit = Mutex::new((None::<Instant>, 0u64));
         let progress = |p: &Progress| {
             let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
-            if p.done < p.total && last.is_some_and(|t| t.elapsed() < PROGRESS_INTERVAL) {
+            if p.done <= last.1 || (p.done < p.total && last.0.is_some_and(|t| t.elapsed() < PROGRESS_INTERVAL)) {
                 return;
             }
-            *last = Some(Instant::now());
+            *last = (Some(Instant::now()), p.done);
             let _ = app.emit(PROGRESS_EVENT, ProgressEvent { generation, progress: p.clone() });
         };
         let options = Options { cancel: Some(&cancel), progress: Some(&progress) };
@@ -170,11 +172,19 @@ async fn scan(app: AppHandle, state: State<'_, AppState>, mode: Option<ScanMode>
     })
     .await;
     // Always end the session's scan, even if the worker failed, or every later scan would be busy.
-    let result = result.unwrap_or(Err(scan::Cancelled));
-    let report = state.session.finish(ticket, result).map_err(|_| SCAN_CANCELLED.to_string())?;
-    let saved = ScanSummary::from_report(&report, mode, rule_ids, now_secs());
-    if let Err(e) = summary::save(&state.summary_file, &saved) {
-        eprintln!("saved scan: {e}");
+    let report = match result {
+        Ok(result) => state.session.finish(ticket, result).map_err(|_| SCAN_CANCELLED.to_string())?,
+        Err(e) => {
+            let _ = state.session.finish(ticket, Err(scan::Cancelled));
+            return Err(format!("scan failed: {e}"));
+        }
+    };
+    // A scan that could read none of its locations (no access yet) does not replace a useful one.
+    if rule_ids.iter().any(|id| !report.unavailable_rules.contains(id)) {
+        let saved = ScanSummary::from_report(&report, mode, rule_ids, now_secs());
+        if let Err(e) = summary::save(&state.summary_file, &saved) {
+            eprintln!("saved scan: {e}");
+        }
     }
     Ok(report)
 }
