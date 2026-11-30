@@ -21,31 +21,60 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::clean::{Mode, Remover};
 use crate::Error;
+use crate::clean::{Mode, Remover};
 
 /// Files below this size are added up per folder instead of getting a node of their own.
 pub const SMALL_FILE: u64 = 1_000_000;
+
+/// Sub-folders of the analyzed folder walked (and merged) per batch.
+const ROOT_BATCH: usize = 256;
 
 /// Most nodes one walk makes (80 bytes each, so about 160 MB at worst, names aside).
 pub const NODE_BUDGET: u32 = 2_000_000;
 
 /// Folders directly in the home folder that are never moved to the Trash as a whole.
-const STANDARD_FOLDERS: &[&str] =
-    &["Applications", "Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures", "Public", "Sites"];
+const STANDARD_FOLDERS: &[&str] = &[
+    "Applications",
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+    "Sites",
+];
 
 /// Package extensions of photo, music and video libraries: removing one loses a whole library.
-const MEDIA_LIBRARIES: &[&str] = &["photoslibrary", "photolibrary", "migratedphotolibrary", "aplibrary", "musiclibrary", "tvlibrary"];
+const MEDIA_LIBRARIES: &[&str] = &[
+    "photoslibrary",
+    "photolibrary",
+    "migratedphotolibrary",
+    "aplibrary",
+    "musiclibrary",
+    "tvlibrary",
+];
 
 /// Folder names that usually hold keys or credentials.
-const SECRET_FOLDERS: &[&str] = &[".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".password-store", ".1password"];
+const SECRET_FOLDERS: &[&str] = &[
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".password-store",
+    ".1password",
+];
 const SECRET_WORDS: &[&str] = &["secret", "credential", "token", "password", "keychain"];
 
 const NONE: u32 = u32::MAX;
@@ -81,13 +110,23 @@ struct Stamp {
 #[cfg(unix)]
 fn stamp(meta: &std::fs::Metadata) -> Stamp {
     use std::os::unix::fs::MetadataExt;
-    Stamp { secs: meta.mtime(), nanos: meta.mtime_nsec().clamp(0, 999_999_999) as u32 }
+    Stamp {
+        secs: meta.mtime(),
+        nanos: meta.mtime_nsec().clamp(0, 999_999_999) as u32,
+    }
 }
 
 #[cfg(not(unix))]
 fn stamp(meta: &std::fs::Metadata) -> Stamp {
-    match meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
-        Some(d) => Stamp { secs: d.as_secs() as i64, nanos: d.subsec_nanos() },
+    match meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+    {
+        Some(d) => Stamp {
+            secs: d.as_secs() as i64,
+            nanos: d.subsec_nanos(),
+        },
         None => Stamp { secs: 0, nanos: 0 },
     }
 }
@@ -108,11 +147,18 @@ fn display_secs(s: Stamp) -> u32 {
     s.secs.clamp(0, u32::MAX as i64) as u32
 }
 
+/// An exact modification time as one number that sorts like the time: seconds in the high half,
+/// nanoseconds in the low half. Used for "newest below", so a same-second rewrite still shows.
+fn newest_key(s: Stamp) -> u64 {
+    ((display_secs(s) as u64) << 32) | s.nanos as u64
+}
+
 /// One folder or large file. Fixed size; the name lives in the chunk's byte buffer.
 #[derive(Debug, Clone, Copy)]
 struct Node {
     name_at: u32,
-    name_len: u32,
+    /// Names are at most 255 bytes on every supported file system.
+    name_len: u16,
     parent: u32,
     first_child: u32,
     next_sibling: u32,
@@ -120,8 +166,9 @@ struct Node {
     /// Exact modification time, kept as two fields so the record has no padding.
     mtime_secs: i64,
     mtime_nanos: u32,
-    /// Newest modification time below (or of the file itself), seconds; display and re-checks.
-    newest: u32,
+    /// Newest modification time below (or of the file itself), as a [`newest_key`]; display and
+    /// the re-check before moving.
+    newest: u64,
     /// Allocated bytes; for a folder, everything below it.
     bytes: u64,
     /// Files under [`SMALL_FILE`] directly in this folder (and folded sub-folders), added up.
@@ -134,7 +181,7 @@ struct Node {
 }
 
 impl Node {
-    fn new(name: (u32, u32), parent: u32, dir: bool, ino: u64, mtime: Stamp) -> Node {
+    fn new(name: (u32, u16), parent: u32, dir: bool, ino: u64, mtime: Stamp) -> Node {
         Node {
             name_at: name.0,
             name_len: name.1,
@@ -160,7 +207,10 @@ impl Node {
         self.has(DIR)
     }
     fn mtime(&self) -> Stamp {
-        Stamp { secs: self.mtime_secs, nanos: self.mtime_nanos }
+        Stamp {
+            secs: self.mtime_secs,
+            nanos: self.mtime_nanos,
+        }
     }
 }
 
@@ -173,14 +223,15 @@ struct Chunk {
 }
 
 impl Chunk {
-    fn push_name(&mut self, name: &OsStr) -> (u32, u32) {
+    fn push_name(&mut self, name: &OsStr) -> (u32, u16) {
         let bytes = name_bytes(name);
+        let len = bytes.len().min(u16::MAX as usize);
         let at = self.names.len() as u32;
-        self.names.extend_from_slice(&bytes);
-        (at, bytes.len() as u32)
+        self.names.extend_from_slice(&bytes[..len]);
+        (at, len as u16)
     }
     fn name(&self, node: &Node) -> &[u8] {
-        &self.names[node.name_at as usize..(node.name_at + node.name_len) as usize]
+        &self.names[node.name_at as usize..node.name_at as usize + node.name_len as usize]
     }
 }
 
@@ -291,14 +342,21 @@ struct Shared<'a> {
 
 impl Shared<'_> {
     fn take_node(&self) -> bool {
-        self.budget.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok()
+        self.budget
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok()
     }
 }
 
 /// Walks `root` (a folder). Returns `Cancelled` if `control` was cancelled before the end.
 /// Folders in `skip` are listed as unreadable without being opened (other apps' containers: on
 /// macOS, opening them asks the user for extra consent).
-pub fn analyze(root: &Path, skip: &[PathBuf], control: &Control, progress: &(dyn Fn(&Progress) + Sync)) -> Result<Tree, Cancelled> {
+pub fn analyze(
+    root: &Path,
+    skip: &[PathBuf],
+    control: &Control,
+    progress: &(dyn Fn(&Progress) + Sync),
+) -> Result<Tree, Cancelled> {
     analyze_with(root, skip, control, progress, NODE_BUDGET, true)
 }
 
@@ -325,96 +383,125 @@ fn analyze_with(
         budget: AtomicU32::new(budget.saturating_sub(1)),
         seen_links: Mutex::new(HashSet::new()),
     };
-    let name = root.file_name().map(OsStr::to_os_string).unwrap_or_else(|| root.as_os_str().to_os_string());
+    let name = root
+        .file_name()
+        .map(OsStr::to_os_string)
+        .unwrap_or_else(|| root.as_os_str().to_os_string());
 
     // The root's own listing runs here; each sub-folder of the root is walked on its own worker,
     // into its own chunk, so nothing is copied when the results come together.
     let mut top = Walk::new(&shared, Chunk::default());
     let at = top.chunk.push_name(&name);
-    top.chunk.nodes.push(Node::new(at, NONE, true, ino, stamp(&meta)));
+    top.chunk
+        .nodes
+        .push(Node::new(at, NONE, true, ino, stamp(&meta)));
     let child_dirs = top.list(0, &root);
     let mut skipped = top.skipped;
     let mut errors = top.errors;
     let mut folded = top.folded;
     let mut first = top.chunk;
-    let subtrees: Vec<Option<Walk>> = child_dirs
-        .par_iter()
-        .map(|(index, path)| {
-            let placeholder = &first.nodes[*index as usize];
-            let mut chunk = Chunk::default();
-            let at = chunk.push_name(&os_name(first.name(placeholder)));
-            chunk.nodes.push(Node::new(at, NONE, true, placeholder.ino, placeholder.mtime()));
-            let mut walk = Walk::new(&shared, chunk);
-            walk.run(path)?;
-            if prune_small {
-                walk.chunk.settle();
-            }
-            Some(walk)
-        })
-        .collect();
-    if control.is_cancelled() {
-        return Err(Cancelled);
-    }
     let mut base = first.nodes.len() as u32;
-    let mut rest = Vec::with_capacity(subtrees.len());
-    for ((index, _), walk) in child_dirs.iter().zip(subtrees) {
-        let walk = walk.ok_or(Cancelled)?;
-        skipped += walk.skipped;
-        errors += walk.errors;
-        folded |= walk.folded;
-        let mut chunk = walk.chunk;
-        // The subtree's node 0 stands for the placeholder `index` in the first chunk: move its
-        // listing there, then point everything at global ids. Node 0 stays as a dead record.
-        let remap = |i: u32| match i {
-            NONE => NONE,
-            0 => *index,
-            i => base + i,
-        };
-        let head = chunk.nodes[0];
-        // The last of the subtree root's children, to link the target's existing children after.
-        let mut tail = NONE;
-        let mut at = head.first_child;
-        while at != NONE {
-            tail = at;
-            at = chunk.nodes[at as usize].next_sibling;
+    let mut rest = Vec::new();
+    // In batches, so a folder with a huge number of sub-folders never holds one result per
+    // sub-folder at a time; each batch is merged (and its memory settled) before the next.
+    for batch in child_dirs.chunks(ROOT_BATCH) {
+        let subtrees: Vec<Option<Walk>> = batch
+            .par_iter()
+            .map(|(index, path)| {
+                let placeholder = &first.nodes[*index as usize];
+                let mut chunk = Chunk::default();
+                let at = chunk.push_name(&os_name(first.name(placeholder)));
+                chunk.nodes.push(Node::new(
+                    at,
+                    NONE,
+                    true,
+                    placeholder.ino,
+                    placeholder.mtime(),
+                ));
+                let mut walk = Walk::new(&shared, chunk);
+                walk.run(path)?;
+                if prune_small {
+                    walk.chunk.settle();
+                }
+                Some(walk)
+            })
+            .collect();
+        if control.is_cancelled() {
+            return Err(Cancelled);
         }
-        // Added, not replaced: a folder folded into the root (past the node budget) adds into
-        // the root's own listing.
-        let previous_first = {
-            let target = &mut first.nodes[*index as usize];
-            let previous = target.first_child;
-            if head.first_child != NONE {
-                target.first_child = remap(head.first_child);
+        for ((index, _), walk) in batch.iter().zip(subtrees) {
+            let walk = walk.ok_or(Cancelled)?;
+            skipped += walk.skipped;
+            errors += walk.errors;
+            folded |= walk.folded;
+            let mut chunk = walk.chunk;
+            // The subtree's node 0 stands for the placeholder `index` in the first chunk: move its
+            // listing there, then point everything at global ids. Node 0 stays as a dead record.
+            let remap = |i: u32| match i {
+                NONE => NONE,
+                0 => *index,
+                i => base + i,
+            };
+            let head = chunk.nodes[0];
+            // The last of the subtree root's children, to link the target's existing children after.
+            let mut tail = NONE;
+            let mut at = head.first_child;
+            while at != NONE {
+                tail = at;
+                at = chunk.nodes[at as usize].next_sibling;
             }
-            target.small_bytes += head.small_bytes;
-            target.small_files = target.small_files.saturating_add(head.small_files);
-            target.linked_bytes += head.linked_bytes;
-            target.newest = target.newest.max(head.newest);
-            target.flags |= head.flags & (UNREADABLE | INCOMPLETE | FOLDED | GUARDED_INSIDE);
-            previous
-        };
-        chunk.nodes[0].flags = REMOVED;
-        chunk.nodes[0].first_child = NONE;
-        for node in chunk.nodes.iter_mut().skip(1) {
-            node.parent = remap(node.parent);
-            node.first_child = remap(node.first_child);
-            node.next_sibling = remap(node.next_sibling);
+            // Added, not replaced: a folder folded into the root (past the node budget) adds into
+            // the root's own listing.
+            let previous_first = {
+                let target = &mut first.nodes[*index as usize];
+                let previous = target.first_child;
+                if head.first_child != NONE {
+                    target.first_child = remap(head.first_child);
+                }
+                target.small_bytes += head.small_bytes;
+                target.small_files = target.small_files.saturating_add(head.small_files);
+                target.linked_bytes += head.linked_bytes;
+                target.newest = target.newest.max(head.newest);
+                target.flags |= head.flags & (UNREADABLE | INCOMPLETE | FOLDED | GUARDED_INSIDE);
+                previous
+            };
+            chunk.nodes[0].flags = REMOVED;
+            chunk.nodes[0].first_child = NONE;
+            for node in chunk.nodes.iter_mut().skip(1) {
+                node.parent = remap(node.parent);
+                node.first_child = remap(node.first_child);
+                node.next_sibling = remap(node.next_sibling);
+            }
+            if tail != NONE {
+                chunk.nodes[tail as usize].next_sibling = previous_first;
+            }
+            chunk.base = base;
+            base += chunk.nodes.len() as u32;
+            chunk.nodes.shrink_to_fit();
+            chunk.names.shrink_to_fit();
+            // A chunk left with only its dead record (everything added up) is not worth keeping.
+            if chunk.nodes.len() > 1 {
+                rest.push(chunk);
+            } else {
+                base -= chunk.nodes.len() as u32;
+            }
         }
-        if tail != NONE {
-            chunk.nodes[tail as usize].next_sibling = previous_first;
-        }
-        chunk.base = base;
-        base += chunk.nodes.len() as u32;
-        chunk.nodes.shrink_to_fit();
-        chunk.names.shrink_to_fit();
-        rest.push(chunk);
     }
     first.nodes.shrink_to_fit();
     first.names.shrink_to_fit();
     let mut chunks = Vec::with_capacity(rest.len() + 1);
     chunks.push(first);
     chunks.extend(rest);
-    let mut tree = Tree { root, skip: skip.to_vec(), dev, chunks, skipped, errors, folded, duration: Duration::ZERO };
+    let mut tree = Tree {
+        root,
+        skip: skip.to_vec(),
+        dev,
+        chunks,
+        skipped,
+        errors,
+        folded,
+        duration: Duration::ZERO,
+    };
     tree.total_up();
     if prune_small {
         tree.prune_small_folders();
@@ -433,7 +520,13 @@ struct Walk<'a> {
 
 impl<'a> Walk<'a> {
     fn new(shared: &'a Shared<'a>, chunk: Chunk) -> Walk<'a> {
-        Walk { shared, chunk, skipped: 0, errors: 0, folded: false }
+        Walk {
+            shared,
+            chunk,
+            skipped: 0,
+            errors: 0,
+            folded: false,
+        }
     }
 
     /// Walks the subtree whose root is local node 0 at `path`. None if cancelled.
@@ -517,9 +610,19 @@ impl<'a> Walk<'a> {
                     subdirs.push((child, path));
                 }
             } else if file_type.is_file() {
+                // The newest time counts every file, also a hard link counted elsewhere, so the
+                // re-check before moving sees the same thing whichever worker got the link first.
+                let modified = stamp(&meta);
+                let newest = newest_key(modified);
+                let parent = &mut self.chunk.nodes[index as usize];
+                parent.newest = parent.newest.max(newest);
                 let linked = hard_link(&meta);
                 if linked {
-                    let mut seen = self.shared.seen_links.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut seen = self
+                        .shared
+                        .seen_links
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
                     if !seen.insert((dev, ino)) {
                         continue;
                     }
@@ -527,11 +630,20 @@ impl<'a> Walk<'a> {
                 let bytes = allocated(&meta);
                 self.shared.files.fetch_add(1, Ordering::Relaxed);
                 self.shared.bytes.fetch_add(bytes, Ordering::Relaxed);
-                let modified = stamp(&meta);
-                let newest = display_secs(modified);
-                let parent = &mut self.chunk.nodes[index as usize];
-                parent.newest = parent.newest.max(newest);
-                if bytes >= SMALL_FILE && self.shared.take_node() {
+                let large = bytes >= SMALL_FILE;
+                if large && !self.shared.take_node() {
+                    // Out of nodes: the file is only added up, so the folder is not shown in full
+                    // and is not moved whole; a protected name still guards it.
+                    self.folded = true;
+                    let guarded = guarded_bytes(&name_bytes(&name));
+                    let parent = &mut self.chunk.nodes[index as usize];
+                    parent.flags |= FOLDED | if guarded { GUARDED_INSIDE } else { 0 };
+                    parent.small_bytes += bytes;
+                    parent.small_files = parent.small_files.saturating_add(1);
+                    if linked {
+                        parent.linked_bytes += bytes;
+                    }
+                } else if large {
                     let at = self.chunk.push_name(&name);
                     let mut node = Node::new(at, index, false, ino, modified);
                     node.bytes = bytes;
@@ -557,7 +669,10 @@ impl<'a> Walk<'a> {
             files: self.shared.files.load(Ordering::Relaxed),
             folders,
             bytes: self.shared.bytes.load(Ordering::Relaxed),
-            current: dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            current: dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
         });
         subdirs
     }
@@ -599,12 +714,20 @@ fn guarded_bytes(name: &[u8]) -> bool {
             && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
     });
     media
-        || SECRET_FOLDERS.iter().any(|f| name.eq_ignore_ascii_case(f.as_bytes()))
-        || SECRET_WORDS.iter().any(|w| name.windows(w.len()).any(|part| part.eq_ignore_ascii_case(w.as_bytes())))
+        || SECRET_FOLDERS
+            .iter()
+            .any(|f| name.eq_ignore_ascii_case(f.as_bytes()))
+        || SECRET_WORDS.iter().any(|w| {
+            name.windows(w.len())
+                .any(|part| part.eq_ignore_ascii_case(w.as_bytes()))
+        })
 }
 
 fn is_media_name(lower: &str) -> bool {
-    Path::new(lower).extension().and_then(OsStr::to_str).is_some_and(|e| MEDIA_LIBRARIES.contains(&e))
+    Path::new(lower)
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| MEDIA_LIBRARIES.contains(&e))
 }
 
 /// Why an entry cannot be moved to the Trash from the analyzer.
@@ -661,7 +784,11 @@ fn fold(parent: &mut Node, dropped: &Node, dropped_name_guarded: bool) {
     if dropped_name_guarded || dropped.has(GUARDED_BELOW) || dropped.has(GUARDED_INSIDE) {
         parent.flags |= GUARDED_INSIDE;
     }
-    if dropped.has(UNREADABLE) || dropped.has(INCOMPLETE) || dropped.has(INCOMPLETE_BELOW) || dropped.has(FOLDED) {
+    if dropped.has(UNREADABLE)
+        || dropped.has(INCOMPLETE)
+        || dropped.has(INCOMPLETE_BELOW)
+        || dropped.has(FOLDED)
+    {
         parent.flags |= INCOMPLETE;
     }
 }
@@ -692,8 +819,10 @@ impl Chunk {
             if n.parent == NONE {
                 continue;
             }
-            let guard = n.has(GUARDED_BELOW) || n.has(GUARDED_INSIDE) || guarded_bytes(self.name(&n));
-            let gap = n.has(UNREADABLE) || n.has(INCOMPLETE) || n.has(INCOMPLETE_BELOW) || n.has(FOLDED);
+            let guard =
+                n.has(GUARDED_BELOW) || n.has(GUARDED_INSIDE) || guarded_bytes(self.name(&n));
+            let gap =
+                n.has(UNREADABLE) || n.has(INCOMPLETE) || n.has(INCOMPLETE_BELOW) || n.has(FOLDED);
             let p = &mut self.nodes[n.parent as usize];
             p.bytes += n.bytes;
             p.files = p.files.saturating_add(n.files);
@@ -717,7 +846,11 @@ impl Chunk {
                 let mut kept = n;
                 kept.name_at = names.len() as u32;
                 names.extend_from_slice(self.name(&n));
-                kept.parent = if n.parent == NONE { NONE } else { map[n.parent as usize] };
+                kept.parent = if n.parent == NONE {
+                    NONE
+                } else {
+                    map[n.parent as usize]
+                };
                 kept.first_child = NONE;
                 kept.next_sibling = NONE;
                 kept.linked_bytes = own_linked[i];
@@ -760,7 +893,9 @@ impl Tree {
 
     /// Number of node ids (including dead records).
     pub fn len(&self) -> u32 {
-        self.chunks.last().map_or(0, |c| c.base + c.nodes.len() as u32)
+        self.chunks
+            .last()
+            .map_or(0, |c| c.base + c.nodes.len() as u32)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -778,7 +913,10 @@ impl Tree {
 
     /// Bytes of memory the tree keeps (nodes and names), for diagnostics.
     pub fn memory_bytes(&self) -> usize {
-        self.chunks.iter().map(|c| c.nodes.capacity() * std::mem::size_of::<Node>() + c.names.capacity()).sum()
+        self.chunks
+            .iter()
+            .map(|c| c.nodes.capacity() * std::mem::size_of::<Node>() + c.names.capacity())
+            .sum()
     }
 
     pub fn name(&self, id: u32) -> OsString {
@@ -817,10 +955,15 @@ impl Tree {
                     continue;
                 }
                 let mut n = *node;
-                let name = &chunk.names[n.name_at as usize..(n.name_at + n.name_len) as usize];
+                let name =
+                    &chunk.names[n.name_at as usize..n.name_at as usize + n.name_len as usize];
                 n.name_at = names.len() as u32;
                 names.extend_from_slice(name);
-                n.parent = if n.parent == NONE { NONE } else { map[n.parent as usize] };
+                n.parent = if n.parent == NONE {
+                    NONE
+                } else {
+                    map[n.parent as usize]
+                };
                 n.first_child = NONE;
                 n.next_sibling = NONE;
                 nodes.push(n);
@@ -877,7 +1020,8 @@ impl Tree {
                 let chunk = self.chunk_of(id);
                 n.has(GUARDED_BELOW) || n.has(GUARDED_INSIDE) || guarded_bytes(chunk.name(&n))
             };
-            let gap = n.has(UNREADABLE) || n.has(INCOMPLETE) || n.has(INCOMPLETE_BELOW) || n.has(FOLDED);
+            let gap =
+                n.has(UNREADABLE) || n.has(INCOMPLETE) || n.has(INCOMPLETE_BELOW) || n.has(FOLDED);
             let p = self.node_mut(n.parent);
             p.bytes += n.bytes;
             p.files = p.files.saturating_add(n.files);
@@ -920,7 +1064,9 @@ impl Tree {
 
     /// The node exists, is not a dead record, and neither it nor a parent was moved to the Trash.
     fn live(&self, id: u32) -> bool {
-        id < self.len() && (id == 0 || self.node(id).parent != NONE) && self.chain(id).iter().all(|&i| !self.node(i).has(REMOVED))
+        id < self.len()
+            && (id == 0 || self.node(id).parent != NONE)
+            && self.chain(id).iter().all(|&i| !self.node(i).has(REMOVED))
     }
 
     /// Why `id` may not be moved to the Trash, or None when it may.
@@ -929,7 +1075,9 @@ impl Tree {
             // No stable device and inode numbers yet, so a replaced entry could not be detected.
             return Some(Protection::Unavailable);
         }
-        let Some(guards) = guards else { return Some(Protection::Unavailable) };
+        let Some(guards) = guards else {
+            return Some(Protection::Unavailable);
+        };
         if id == 0 {
             return Some(Protection::Root);
         }
@@ -946,7 +1094,9 @@ impl Tree {
             return Some(Protection::StandardFolder);
         }
         let name = self.name(id);
-        if path.parent() == Some(guards.home.as_path()) && STANDARD_FOLDERS.iter().any(|f| OsStr::new(f) == name) {
+        if path.parent() == Some(guards.home.as_path())
+            && STANDARD_FOLDERS.iter().any(|f| OsStr::new(f) == name)
+        {
             return Some(Protection::StandardFolder);
         }
         // Every folder above, including the analyzed folder and everything above it: picking a
@@ -963,7 +1113,8 @@ impl Tree {
         if node.has(GUARDED_BELOW) || node.has(GUARDED_INSIDE) {
             return Some(self.guard_kind_below(id));
         }
-        if node.is_dir() && (node.has(INCOMPLETE) || node.has(INCOMPLETE_BELOW) || node.has(FOLDED)) {
+        if node.is_dir() && (node.has(INCOMPLETE) || node.has(INCOMPLETE_BELOW) || node.has(FOLDED))
+        {
             return Some(Protection::Incomplete);
         }
         None
@@ -994,14 +1145,25 @@ impl Tree {
         let entry = |i: u32| self.entry(i, guards);
         Some(Listing {
             node: entry(id),
-            trail: self.chain(id).into_iter().map(|i| Crumb { id: i, name: self.name(i).to_string_lossy().into_owned() }).collect(),
+            trail: self
+                .chain(id)
+                .into_iter()
+                .map(|i| Crumb {
+                    id: i,
+                    name: self.name(i).to_string_lossy().into_owned(),
+                })
+                .collect(),
             entries: children.into_iter().map(entry).collect(),
             rest: Totals {
                 count: rest.len() as u64,
                 bytes: rest.iter().map(|&i| self.node(i).bytes).sum(),
                 files: rest.iter().map(|&i| self.node(i).files as u64).sum(),
             },
-            small: Totals { count: node.small_files as u64, bytes: node.small_bytes, files: node.small_files as u64 },
+            small: Totals {
+                count: node.small_files as u64,
+                bytes: node.small_bytes,
+                files: node.small_files as u64,
+            },
             folded: node.has(FOLDED),
         })
     }
@@ -1014,7 +1176,7 @@ impl Tree {
             kind: if node.is_dir() { Kind::Dir } else { Kind::File },
             bytes: node.bytes,
             files: node.files as u64,
-            newest_modified: (node.newest > 0).then_some(node.newest as u64),
+            newest_modified: (node.newest > 0).then_some(node.newest >> 32),
             unreadable: node.has(UNREADABLE),
             has_children: !self.children(id).is_empty() || node.small_files > 0,
             protection: self.protection(id, guards),
@@ -1092,7 +1254,12 @@ pub struct Refusal {
 /// still be the same item (device, inode, type; for the item itself also its modification time)
 /// and not a symlink; a folder must still hold what was reviewed. An id inside another chosen id
 /// is skipped (the outer one covers it).
-pub fn trash(tree: &mut Tree, ids: &[u32], guards: Option<&Guards>, remover: &dyn Remover) -> TrashReport {
+pub fn trash(
+    tree: &mut Tree,
+    ids: &[u32],
+    guards: Option<&Guards>,
+    remover: &dyn Remover,
+) -> TrashReport {
     let mut report = TrashReport::default();
     let mut chosen: Vec<u32> = ids.to_vec();
     chosen.sort_unstable();
@@ -1102,16 +1269,28 @@ pub fn trash(tree: &mut Tree, ids: &[u32], guards: Option<&Guards>, remover: &dy
     let mut allowed = Vec::new();
     for id in chosen {
         if !tree.live(id) {
-            report.rejected.push(Refusal { id, reason: "not in this analysis".into() });
+            report.rejected.push(Refusal {
+                id,
+                reason: "not in this analysis".into(),
+            });
         } else if let Some(p) = tree.protection(id, guards) {
-            report.rejected.push(Refusal { id, reason: format!("protected: {p:?}") });
+            report.rejected.push(Refusal {
+                id,
+                reason: format!("protected: {p:?}"),
+            });
         } else {
             allowed.push(id);
         }
     }
     let allowed_set: HashSet<u32> = allowed.iter().copied().collect();
     for id in allowed {
-        if tree.chain(id).iter().rev().skip(1).any(|a| allowed_set.contains(a)) {
+        if tree
+            .chain(id)
+            .iter()
+            .rev()
+            .skip(1)
+            .any(|a| allowed_set.contains(a))
+        {
             continue;
         }
         if let Err(reason) = verify(tree, id) {
@@ -1154,13 +1333,26 @@ fn changed() -> String {
 struct Measure {
     bytes: u64,
     files: u64,
-    newest: u32,
+    /// Bytes and count of hard-linked files (counted once inside this folder).
+    linked_bytes: u64,
+    linked_files: u64,
+    /// [`newest_key`] of every file, links included.
+    newest: u64,
+    /// A protected name on a folder or on a file large enough to have its own row.
     guarded: bool,
     incomplete: bool,
 }
 
 fn measure(dir: &Path, dev: u64, skip: &[PathBuf]) -> Measure {
-    let mut m = Measure { bytes: 0, files: 0, newest: 0, guarded: false, incomplete: false };
+    let mut m = Measure {
+        bytes: 0,
+        files: 0,
+        linked_bytes: 0,
+        linked_files: 0,
+        newest: 0,
+        guarded: false,
+        incomplete: false,
+    };
     let mut linked = HashSet::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -1190,22 +1382,43 @@ fn measure(dir: &Path, dev: u64, skip: &[PathBuf]) -> Measure {
                     stack.push(path);
                 }
             } else if meta.file_type().is_file() {
-                if hard_link(&meta) && !linked.insert((d, ino)) {
-                    continue;
+                m.newest = m.newest.max(newest_key(stamp(&meta)));
+                let bytes = allocated(&meta);
+                if bytes >= SMALL_FILE && guarded_name(&name) {
+                    m.guarded = true;
                 }
-                m.bytes += allocated(&meta);
+                if hard_link(&meta) {
+                    if !linked.insert((d, ino)) {
+                        continue;
+                    }
+                    m.linked_bytes += bytes;
+                    m.linked_files += 1;
+                }
+                m.bytes += bytes;
                 m.files += 1;
-                m.newest = m.newest.max(display_secs(stamp(&meta)));
             }
         }
     }
     m
 }
 
+/// The folder still holds what the walk saw. Hard-linked files are compared apart: the walk
+/// counted a link only where a worker met it first, so a folder may hold fewer of them in the tree
+/// than on disk, never more.
 fn verify_contents(tree: &Tree, id: u32) -> Result<(), String> {
     let then = *tree.node(id);
     let now = measure(&tree.path_of(id), tree.dev, &tree.skip);
-    if now.guarded || now.incomplete || now.bytes != then.bytes || now.files != then.files as u64 || now.newest != then.newest {
+    let then_files = then.files as u64;
+    let same_plain_bytes =
+        now.bytes - now.linked_bytes == then.bytes.saturating_sub(then.linked_bytes);
+    let files_fit = then_files <= now.files && then_files + now.linked_files >= now.files;
+    if now.guarded
+        || now.incomplete
+        || now.newest != then.newest
+        || !same_plain_bytes
+        || then.linked_bytes > now.linked_bytes
+        || !files_fit
+    {
         return Err(changed());
     }
     Ok(())
@@ -1214,7 +1427,8 @@ fn verify_contents(tree: &Tree, id: u32) -> Result<(), String> {
 fn verify_chain(tree: &Tree, id: u32) -> Result<(), String> {
     for &i in &tree.chain(id) {
         let path = tree.path_of(i);
-        let meta = std::fs::symlink_metadata(&path).map_err(|_| "no longer there; analyze again".to_string())?;
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|_| "no longer there; analyze again".to_string())?;
         if meta.file_type().is_symlink() {
             return Err("replaced by a link; analyze again".into());
         }
@@ -1309,12 +1523,15 @@ pub fn save_summary(file: &Path, summary: &AnalysisSummary) -> Result<(), Error>
 
 pub fn load_summary(file: &Path) -> Option<AnalysisSummary> {
     let text = std::fs::read(file).ok()?;
-    serde_json::from_slice::<AnalysisSummary>(&text).ok().filter(|s| s.version == SUMMARY_VERSION)
+    serde_json::from_slice::<AnalysisSummary>(&text)
+        .ok()
+        .filter(|s| s.version == SUMMARY_VERSION)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::SystemTime;
 
     fn write(path: &Path, bytes: usize) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1325,11 +1542,16 @@ mod tests {
 
     fn find(tree: &Tree, rel: &str) -> u32 {
         let want = tree.root.join(rel);
-        (0..tree.len()).find(|&i| tree.live(i) && tree.path_of(i) == want).unwrap_or_else(|| panic!("{rel} not in tree"))
+        (0..tree.len())
+            .find(|&i| tree.live(i) && tree.path_of(i) == want)
+            .unwrap_or_else(|| panic!("{rel} not in tree"))
     }
 
     fn names(tree: &Tree) -> Vec<String> {
-        (0..tree.len()).filter(|&i| tree.live(i)).map(|i| tree.name(i).to_string_lossy().into_owned()).collect()
+        (0..tree.len())
+            .filter(|&i| tree.live(i))
+            .map(|i| tree.name(i).to_string_lossy().into_owned())
+            .collect()
     }
 
     /// Records what would be removed, and actually removes it so later checks see the disk change.
@@ -1338,7 +1560,12 @@ mod tests {
     impl Remover for Recorder {
         fn remove(&self, path: &Path, is_dir: bool, mode: Mode) -> Result<(), String> {
             self.0.lock().unwrap().push((path.to_path_buf(), mode));
-            if is_dir { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) }.map_err(|e| e.to_string())
+            if is_dir {
+                std::fs::remove_dir_all(path)
+            } else {
+                std::fs::remove_file(path)
+            }
+            .map_err(|e| e.to_string())
         }
     }
 
@@ -1354,9 +1581,18 @@ mod tests {
         write(&home.join("Downloads/note.txt"), 10);
         write(&home.join("Projects/app/build/out.bin"), 2_000_000);
         write(&home.join("Projects/app/src/main.rs"), 100);
-        write(&home.join("Library/Application Support/com.example.app/data.db"), 2_000_000);
-        write(&home.join("Pictures/Photos Library.photoslibrary/database/Photos.sqlite"), 1_500_000);
-        write(&home.join("Old/Photos Library.photoslibrary/x.jpg"), 1_200_000);
+        write(
+            &home.join("Library/Application Support/com.example.app/data.db"),
+            2_000_000,
+        );
+        write(
+            &home.join("Pictures/Photos Library.photoslibrary/database/Photos.sqlite"),
+            1_500_000,
+        );
+        write(
+            &home.join("Old/Photos Library.photoslibrary/x.jpg"),
+            1_200_000,
+        );
         write(&home.join(".ssh/id_ed25519"), 400);
         write(&home.join("Backups/api-tokens/keys.txt"), 300);
         Home { _dir: dir, home }
@@ -1381,17 +1617,35 @@ mod tests {
         assert!(all.contains(&"build".to_string()) && all.contains(&"big.iso".to_string()));
         // Flags added up before pruning still protect the parents.
         let guards = Guards::new(&h.home);
-        assert_eq!(pruned.protection(find(&pruned, "Work"), Some(&guards)), Some(Protection::Secrets), "a pruned .aws still guards its parent");
+        assert_eq!(
+            pruned.protection(find(&pruned, "Work"), Some(&guards)),
+            Some(Protection::Secrets),
+            "a pruned .aws still guards its parent"
+        );
         let app = find(&pruned, "Projects/app");
-        assert_eq!(pruned.node(app).bytes, full.node(find(&full, "Projects/app")).bytes);
+        assert_eq!(
+            pruned.node(app).bytes,
+            full.node(find(&full, "Projects/app")).bytes
+        );
         // Hard-linked bytes are counted once in every folder above.
         #[cfg(unix)]
         {
-            std::fs::hard_link(h.home.join("Downloads/big.iso"), h.home.join("Projects/app/src/big-again.iso")).unwrap();
+            std::fs::hard_link(
+                h.home.join("Downloads/big.iso"),
+                h.home.join("Projects/app/src/big-again.iso"),
+            )
+            .unwrap();
             let linked = analyze(&h.home, &[], &Control::default(), &quiet).unwrap();
-            let iso = linked.node(find(&linked, "Downloads")).linked_bytes.max(linked.node(find(&linked, "Projects")).linked_bytes);
+            let iso = linked
+                .node(find(&linked, "Downloads"))
+                .linked_bytes
+                .max(linked.node(find(&linked, "Projects")).linked_bytes);
             assert!(iso > 0);
-            assert_eq!(linked.node(0).linked_bytes, iso, "linked bytes counted once up to the root");
+            assert_eq!(
+                linked.node(0).linked_bytes,
+                iso,
+                "linked bytes counted once up to the root"
+            );
             std::fs::remove_file(h.home.join("Projects/app/src/big-again.iso")).unwrap();
         }
         // Moving still works after pruning.
@@ -1403,7 +1657,15 @@ mod tests {
 
     #[test]
     fn guarded_names_without_allocating() {
-        for name in ["Photos Library.photoslibrary", "X.MUSICLIBRARY", ".ssh", ".SSH", "api-Tokens", "my_password_store", "Keychains"] {
+        for name in [
+            "Photos Library.photoslibrary",
+            "X.MUSICLIBRARY",
+            ".ssh",
+            ".SSH",
+            "api-Tokens",
+            "my_password_store",
+            "Keychains",
+        ] {
             assert!(guarded_bytes(name.as_bytes()), "{name}");
         }
         for name in ["photoslibrary", "Projects", ".sshd", "notes.txt", "library"] {
@@ -1413,7 +1675,11 @@ mod tests {
 
     #[test]
     fn node_record_stays_small() {
-        assert!(std::mem::size_of::<Node>() <= 80, "Node is {} bytes", std::mem::size_of::<Node>());
+        assert!(
+            std::mem::size_of::<Node>() <= 80,
+            "Node is {} bytes",
+            std::mem::size_of::<Node>()
+        );
     }
 
     #[test]
@@ -1425,7 +1691,12 @@ mod tests {
         assert_eq!(downloads.small_files, 1);
         assert!(downloads.bytes >= 3_000_000);
         assert!(!names(&tree).contains(&"note.txt".to_string()));
-        let total: u64 = tree.children(0).iter().map(|&c| tree.node(c).bytes).sum::<u64>() + tree.node(0).small_bytes;
+        let total: u64 = tree
+            .children(0)
+            .iter()
+            .map(|&c| tree.node(c).bytes)
+            .sum::<u64>()
+            + tree.node(0).small_bytes;
         assert_eq!(tree.total_bytes(), total);
     }
 
@@ -1440,7 +1711,9 @@ mod tests {
         assert_eq!(small.total_files(), full.total_files());
         // A folder whose listing was folded, and every folder above it, is not moved whole.
         let guards = Guards::new(&h.home);
-        let folded: Vec<u32> = (1..small.len()).filter(|&i| small.live(i) && small.node(i).has(FOLDED)).collect();
+        let folded: Vec<u32> = (1..small.len())
+            .filter(|&i| small.live(i) && small.node(i).has(FOLDED))
+            .collect();
         for id in folded {
             for a in small.chain(id).into_iter().skip(1) {
                 assert!(small.protection(a, Some(&guards)).is_some());
@@ -1455,12 +1728,19 @@ mod tests {
         let outside = h.home.parent().unwrap().join("outside");
         write(&outside.join("huge.bin"), 5_000_000);
         std::os::unix::fs::symlink(&outside, h.home.join("Projects/link")).unwrap();
-        std::fs::hard_link(h.home.join("Downloads/big.iso"), h.home.join("Projects/big-again.iso")).unwrap();
+        std::fs::hard_link(
+            h.home.join("Downloads/big.iso"),
+            h.home.join("Projects/big-again.iso"),
+        )
+        .unwrap();
         let tree = walk(&h.home);
         let all = names(&tree);
         assert!(!all.contains(&"huge.bin".to_string()) && !all.contains(&"link".to_string()));
         assert!(tree.skipped >= 1);
-        let isos = all.iter().filter(|n| *n == "big.iso" || *n == "big-again.iso").count();
+        let isos = all
+            .iter()
+            .filter(|n| *n == "big.iso" || *n == "big-again.iso")
+            .count();
         assert_eq!(isos, 1, "a hard-linked file is counted once");
     }
 
@@ -1489,15 +1769,50 @@ mod tests {
         let guards = Guards::new(&h.home);
         let home = Some(&guards);
         assert_eq!(tree.protection(0, home), Some(Protection::Root));
-        assert_eq!(tree.protection(find(&tree, "Downloads"), home), Some(Protection::StandardFolder));
-        assert_eq!(tree.protection(find(&tree, "Downloads/big.iso"), home), None);
-        assert_eq!(tree.protection(find(&tree, "Library/Application Support/com.example.app"), home), Some(Protection::Library));
-        assert_eq!(tree.protection(find(&tree, "Pictures/Photos Library.photoslibrary"), home), Some(Protection::MediaLibrary));
-        assert_eq!(tree.protection(find(&tree, "Pictures/Photos Library.photoslibrary/database"), home), Some(Protection::MediaLibrary));
-        assert_eq!(tree.protection(find(&tree, "Old"), home), Some(Protection::MediaLibrary), "a folder holding a library");
-        assert_eq!(tree.protection(find(&tree, ".ssh"), home), Some(Protection::Secrets));
-        assert_eq!(tree.protection(find(&tree, "Backups"), home), Some(Protection::Secrets), "a folder holding secrets");
-        assert_eq!(tree.protection(find(&tree, "Projects/app/build"), home), None);
+        assert_eq!(
+            tree.protection(find(&tree, "Downloads"), home),
+            Some(Protection::StandardFolder)
+        );
+        assert_eq!(
+            tree.protection(find(&tree, "Downloads/big.iso"), home),
+            None
+        );
+        assert_eq!(
+            tree.protection(
+                find(&tree, "Library/Application Support/com.example.app"),
+                home
+            ),
+            Some(Protection::Library)
+        );
+        assert_eq!(
+            tree.protection(find(&tree, "Pictures/Photos Library.photoslibrary"), home),
+            Some(Protection::MediaLibrary)
+        );
+        assert_eq!(
+            tree.protection(
+                find(&tree, "Pictures/Photos Library.photoslibrary/database"),
+                home
+            ),
+            Some(Protection::MediaLibrary)
+        );
+        assert_eq!(
+            tree.protection(find(&tree, "Old"), home),
+            Some(Protection::MediaLibrary),
+            "a folder holding a library"
+        );
+        assert_eq!(
+            tree.protection(find(&tree, ".ssh"), home),
+            Some(Protection::Secrets)
+        );
+        assert_eq!(
+            tree.protection(find(&tree, "Backups"), home),
+            Some(Protection::Secrets),
+            "a folder holding secrets"
+        );
+        assert_eq!(
+            tree.protection(find(&tree, "Projects/app/build"), home),
+            None
+        );
     }
 
     #[test]
@@ -1529,13 +1844,25 @@ mod tests {
             })
             .collect();
         removed.sort();
-        assert_eq!(removed, vec![h.home.join("Downloads/big.iso"), h.home.join("Projects/app/build")]);
+        assert_eq!(
+            removed,
+            vec![
+                h.home.join("Downloads/big.iso"),
+                h.home.join("Projects/app/build")
+            ]
+        );
         assert_eq!(report.moved_items, 2);
         assert_eq!(report.rejected.len(), 6);
-        assert!(h.home.join("Library/Application Support/com.example.app/data.db").exists());
+        assert!(
+            h.home
+                .join("Library/Application Support/com.example.app/data.db")
+                .exists()
+        );
         assert!(h.home.join(".ssh/id_ed25519").exists());
         assert_eq!(tree.total_bytes(), before - report.freed_bytes);
-        let listing = tree.listing(find(&tree, "Projects/app"), 10, Some(&Guards::new(&h.home))).unwrap();
+        let listing = tree
+            .listing(find(&tree, "Projects/app"), 10, Some(&Guards::new(&h.home)))
+            .unwrap();
         assert!(listing.entries.iter().all(|e| e.name != "build"));
     }
 
@@ -1554,7 +1881,12 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&moved, &app).unwrap();
         let recorder = Recorder::default();
-        let report = trash(&mut tree, &[iso, build], Some(&Guards::new(&h.home)), &recorder);
+        let report = trash(
+            &mut tree,
+            &[iso, build],
+            Some(&Guards::new(&h.home)),
+            &recorder,
+        );
         assert!(recorder.0.lock().unwrap().is_empty());
         assert_eq!(report.rejected.len(), 2);
         assert!(moved.join("build/out.bin").exists());
@@ -1566,8 +1898,14 @@ mod tests {
         // The user analyzes the folder that holds the home folder.
         let tree = walk(h.home.parent().unwrap());
         let guards = Guards::new(&h.home);
-        assert_eq!(tree.protection(find(&tree, "user"), Some(&guards)), Some(Protection::StandardFolder));
-        assert_eq!(tree.protection(find(&tree, "user/Library"), Some(&guards)), Some(Protection::Library));
+        assert_eq!(
+            tree.protection(find(&tree, "user"), Some(&guards)),
+            Some(Protection::StandardFolder)
+        );
+        assert_eq!(
+            tree.protection(find(&tree, "user/Library"), Some(&guards)),
+            Some(Protection::Library)
+        );
     }
 
     #[cfg(unix)]
@@ -1580,10 +1918,26 @@ mod tests {
         let library_item = find(&tree, "Library/Application Support/com.example.app");
         let downloads = find(&tree, "Downloads");
         let guards = Guards::new(&link);
-        let listing = tree.listing(find(&tree, "Library/Application Support"), 10, Some(&guards)).unwrap();
-        assert!(listing.entries.iter().all(|e| e.protection == Some(Protection::Library)));
+        let listing = tree
+            .listing(
+                find(&tree, "Library/Application Support"),
+                10,
+                Some(&guards),
+            )
+            .unwrap();
+        assert!(
+            listing
+                .entries
+                .iter()
+                .all(|e| e.protection == Some(Protection::Library))
+        );
         let recorder = Recorder::default();
-        let report = trash(&mut tree, &[library_item, downloads], Some(&guards), &recorder);
+        let report = trash(
+            &mut tree,
+            &[library_item, downloads],
+            Some(&guards),
+            &recorder,
+        );
         assert!(recorder.0.lock().unwrap().is_empty());
         assert_eq!(report.rejected.len(), 2);
     }
@@ -1592,12 +1946,25 @@ mod tests {
     #[test]
     fn hard_linked_data_is_not_reported_as_freed() {
         let h = home();
-        std::fs::hard_link(h.home.join("Downloads/big.iso"), h.home.join("Projects/big-again.iso")).unwrap();
+        std::fs::hard_link(
+            h.home.join("Downloads/big.iso"),
+            h.home.join("Projects/big-again.iso"),
+        )
+        .unwrap();
         let mut tree = walk(&h.home);
         let id = (0..tree.len())
-            .find(|&i| tree.live(i) && !tree.node(i).is_dir() && matches!(tree.name(i).to_str(), Some("big.iso" | "big-again.iso")))
+            .find(|&i| {
+                tree.live(i)
+                    && !tree.node(i).is_dir()
+                    && matches!(tree.name(i).to_str(), Some("big.iso" | "big-again.iso"))
+            })
             .unwrap();
-        let report = trash(&mut tree, &[id], Some(&Guards::new(&h.home)), &Recorder::default());
+        let report = trash(
+            &mut tree,
+            &[id],
+            Some(&Guards::new(&h.home)),
+            &Recorder::default(),
+        );
         assert_eq!(report.moved_items, 1);
         assert_eq!(report.freed_bytes, 0);
     }
@@ -1607,12 +1974,21 @@ mod tests {
         let h = home();
         let guards = Guards::new(&h.home);
         let tree = walk(&h.home.join("Pictures/Photos Library.photoslibrary"));
-        assert_eq!(tree.protection(find(&tree, "database"), Some(&guards)), Some(Protection::MediaLibrary));
+        assert_eq!(
+            tree.protection(find(&tree, "database"), Some(&guards)),
+            Some(Protection::MediaLibrary)
+        );
         write(&h.home.join(".ssh/keys/old.txt"), 10);
         let tree = walk(&h.home.join(".ssh"));
-        assert_eq!(tree.protection(find(&tree, "keys"), Some(&guards)), Some(Protection::Secrets));
+        assert_eq!(
+            tree.protection(find(&tree, "keys"), Some(&guards)),
+            Some(Protection::Secrets)
+        );
         let tree = walk(&h.home.join("Library/Application Support"));
-        assert_eq!(tree.protection(find(&tree, "com.example.app"), Some(&guards)), Some(Protection::Library));
+        assert_eq!(
+            tree.protection(find(&tree, "com.example.app"), Some(&guards)),
+            Some(Protection::Library)
+        );
     }
 
     #[test]
@@ -1630,11 +2006,28 @@ mod tests {
     fn a_folder_with_unread_parts_is_not_moved_whole() {
         let h = home();
         let skip = vec![h.home.join("Projects/app/build")];
-        let mut tree = analyze_with(&h.home, &skip, &Control::default(), &quiet, NODE_BUDGET, false).unwrap();
+        let mut tree = analyze_with(
+            &h.home,
+            &skip,
+            &Control::default(),
+            &quiet,
+            NODE_BUDGET,
+            false,
+        )
+        .unwrap();
         let guards = Guards::new(&h.home);
-        assert_eq!(tree.protection(find(&tree, "Projects/app"), Some(&guards)), Some(Protection::Incomplete));
-        assert_eq!(tree.protection(find(&tree, "Projects"), Some(&guards)), Some(Protection::Incomplete));
-        assert_eq!(tree.protection(find(&tree, "Projects/app/src"), Some(&guards)), None);
+        assert_eq!(
+            tree.protection(find(&tree, "Projects/app"), Some(&guards)),
+            Some(Protection::Incomplete)
+        );
+        assert_eq!(
+            tree.protection(find(&tree, "Projects"), Some(&guards)),
+            Some(Protection::Incomplete)
+        );
+        assert_eq!(
+            tree.protection(find(&tree, "Projects/app/src"), Some(&guards)),
+            None
+        );
         let recorder = Recorder::default();
         let projects = find(&tree, "Projects");
         trash(&mut tree, &[projects], Some(&guards), &recorder);
@@ -1649,23 +2042,118 @@ mod tests {
         // A change two levels down leaves the chosen folder's own modification time alone.
         write(&h.home.join("Projects/app/src/new.rs"), 50);
         let recorder = Recorder::default();
-        let report = trash(&mut tree, &[projects], Some(&Guards::new(&h.home)), &recorder);
+        let report = trash(
+            &mut tree,
+            &[projects],
+            Some(&Guards::new(&h.home)),
+            &recorder,
+        );
         assert!(recorder.0.lock().unwrap().is_empty());
         assert_eq!(report.rejected.len(), 1);
         // A new library inside is refused too, even with nothing else changed.
         let mut tree = walk(&h.home);
         let projects = find(&tree, "Projects");
         std::fs::create_dir_all(h.home.join("Projects/app/src/Music.musiclibrary")).unwrap();
+        let report = trash(
+            &mut tree,
+            &[projects],
+            Some(&Guards::new(&h.home)),
+            &recorder,
+        );
+        assert!(recorder.0.lock().unwrap().is_empty());
+        assert_eq!(report.rejected.len(), 1);
+    }
+
+    #[test]
+    fn a_large_file_renamed_to_a_protected_name_blocks_its_folder() {
+        let h = home();
+        let mut tree = walk(&h.home);
+        let projects = find(&tree, "Projects");
+        let out = h.home.join("Projects/app/build/out.bin");
+        std::fs::rename(&out, h.home.join("Projects/app/build/passwords.bin")).unwrap();
+        let recorder = Recorder::default();
         let report = trash(&mut tree, &[projects], Some(&Guards::new(&h.home)), &recorder);
         assert!(recorder.0.lock().unwrap().is_empty());
         assert_eq!(report.rejected.len(), 1);
     }
 
     #[test]
+    fn large_files_past_the_budget_block_their_folder() {
+        let h = home();
+        for i in 0..4 {
+            write(&h.home.join(format!("Media/clip{i}.mov")), 1_500_000);
+        }
+        // Enough nodes for the folders, not for every large file.
+        let tree = analyze_with(&h.home, &[], &Control::default(), &quiet, 14, true).unwrap();
+        assert!(tree.folded);
+        let media = find(&tree, "Media");
+        assert!(tree.node(media).has(FOLDED));
+        assert_eq!(tree.protection(media, Some(&Guards::new(&h.home))), Some(Protection::Incomplete));
+    }
+
+    #[test]
+    fn a_same_second_rewrite_is_caught() {
+        let h = home();
+        let out = h.home.join("Projects/app/build/out.bin");
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let file = std::fs::OpenOptions::new().write(true).open(&out).unwrap();
+        file.set_modified(base + Duration::from_nanos(100)).unwrap();
+        drop(file);
+        let mut tree = walk(&h.home);
+        let build = find(&tree, "Projects/app/build");
+        // Same size, same second, only the nanoseconds differ.
+        std::fs::write(&out, vec![9u8; 2_000_000]).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&out).unwrap();
+        file.set_modified(base + Duration::from_nanos(900)).unwrap();
+        drop(file);
+        let recorder = Recorder::default();
+        let report = trash(&mut tree, &[build], Some(&Guards::new(&h.home)), &recorder);
+        assert!(recorder.0.lock().unwrap().is_empty());
+        assert_eq!(report.rejected.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folders_sharing_a_hard_link_still_verify() {
+        // Whichever folder's worker met the shared file first, each folder verifies on an
+        // unchanged disk.
+        for pick in ["A", "B"] {
+            let h = home();
+            write(&h.home.join("A/own.bin"), 1_500_000);
+            write(&h.home.join("A/shared.bin"), 1_200_000);
+            write(&h.home.join("B/own.bin"), 1_500_000);
+            std::fs::hard_link(h.home.join("A/shared.bin"), h.home.join("B/shared.bin")).unwrap();
+            let mut tree = walk(&h.home);
+            let id = find(&tree, pick);
+            let report = trash(&mut tree, &[id], Some(&Guards::new(&h.home)), &Recorder::default());
+            assert_eq!(report.moved_items, 1, "{pick}: {:?}", report.rejected);
+        }
+    }
+
+    #[test]
+    fn a_wide_folder_keeps_no_result_per_sub_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        for i in 0..600 {
+            std::fs::create_dir(root.join(format!("d{i}"))).unwrap();
+        }
+        let tree = analyze_with(&root, &[], &Control::default(), &quiet, 10, true).unwrap();
+        assert!(tree.chunks.len() <= 2, "{} chunks", tree.chunks.len());
+    }
+
+    #[test]
     fn skipped_folders_are_not_opened() {
         let h = home();
         let skip = vec![h.home.join("Library/Application Support")];
-        let tree = analyze_with(&h.home, &skip, &Control::default(), &quiet, NODE_BUDGET, false).unwrap();
+        let tree = analyze_with(
+            &h.home,
+            &skip,
+            &Control::default(),
+            &quiet,
+            NODE_BUDGET,
+            false,
+        )
+        .unwrap();
         let support = find(&tree, "Library/Application Support");
         assert!(tree.node(support).has(UNREADABLE));
         assert!(tree.children(support).is_empty());
