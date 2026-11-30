@@ -3,6 +3,8 @@ import { useEffect, useMemo, useState } from "react";
 import { History, Settings, Sparkles } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { Logo } from "@/components/Logo";
+import { TitleBarDragRegion } from "@/components/TitleBar";
+import { isMac } from "@/lib/platform";
 import { useI18n } from "@/i18n";
 import { api, type AccessStatus, type HistoryEntry, type Rule } from "@/lib/api";
 import { CleanScreen } from "@/screens/CleanScreen";
@@ -37,9 +39,20 @@ export default function App() {
   }, []);
 
   if (access === null) {
-    return error ? <p className="p-6 text-sm text-destructive">{t.errorPrefix} {error}</p> : null;
+    return (
+      <>
+        <TitleBarDragRegion />
+        {error && <p className={`p-6 text-sm text-destructive ${isMac ? "pt-10" : ""}`}>{t.errorPrefix} {error}</p>}
+      </>
+    );
   }
-  if (access.sandboxed && !access.ready) return <Onboarding onGranted={refreshAccess} />;
+  if (access.sandboxed && !access.ready)
+    return (
+      <>
+        <TitleBarDragRegion />
+        <Onboarding onGranted={refreshAccess} />
+      </>
+    );
 
   const nav: { id: Screen; label: string; icon: React.ReactNode }[] = [
     { id: "clean", label: t.navClean, icon: <Sparkles className="size-4" aria-hidden /> },
@@ -49,10 +62,13 @@ export default function App() {
 
   return (
     <div className="grid h-screen grid-cols-[180px_minmax(0,1fr)]">
-      <nav className="flex flex-col gap-1 border-r bg-muted/40 p-3">
+      <TitleBarDragRegion />
+      <nav className={`flex flex-col gap-1 border-r bg-muted/40 p-3 ${isMac ? "pt-10" : ""}`}>
+        {/* The macOS title bar shows no text, so the sidebar names the app. Windows already shows
+            the name in its native title bar, so only the logo appears here. */}
         <div className="mb-3 flex items-center gap-2 px-1">
           <Logo className="size-7" />
-          <p className="font-medium">{t.appName}</p>
+          {isMac ? <p className="font-medium">{t.appName}</p> : <span className="sr-only">{t.appName}</span>}
         </div>
         {nav.map((item) => (
           <button
@@ -68,7 +84,7 @@ export default function App() {
           </button>
         ))}
       </nav>
-      <main className="overflow-y-auto p-6">
+      <main className={`overflow-y-auto p-6 ${isMac ? "pt-10" : ""}`}>
         {error && (
           <p className="mb-4 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
             {t.errorPrefix} {error}

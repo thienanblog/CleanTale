@@ -24,6 +24,7 @@ Status: draft after the first interview (2026-11-30). Free app, open source unde
 | Name | CleanTale (check name availability on both stores). |
 | Logo | Leaf with a sparkle on a teal-green rounded tile, generated with Codex image generation; all icon sizes come from `src-tauri/icons/` via `pnpm tauri icon`. |
 | Settings | Tabs: General (language, appearance light/dark/system), Access, Rules, About. On macOS also "Settings…" (⌘,) in the app menu. Stored locally only. |
+| Window title | The app name appears once. macOS: overlay title bar without title text (traffic lights over the sidebar), logo and name in the sidebar. Windows: native title bar with the name (taskbar, Alt+Tab, Snap), logo only in the sidebar. |
 | Local install | After every task `scripts/install-local.sh` installs a sandboxed, ad-hoc signed release build into `~/Applications`. Developer-identity signing and notarization only for store releases. |
 
 ## Positioning
