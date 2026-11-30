@@ -90,13 +90,24 @@ async fn request_access(app: AppHandle, state: State<'_, AppState>, message: Str
 
 /// Display names of installed apps, keyed by cache folder name (bundle id).
 #[tauri::command]
-async fn app_names(names: Vec<String>) -> Result<HashMap<String, String>, String> {
-    #[cfg(target_os = "macos")]
-    return tauri::async_runtime::spawn_blocking(move || macos::app_names(&names)).await.map_err(|e| e.to_string());
+async fn app_names(app: AppHandle, names: Vec<String>) -> Result<HashMap<String, String>, String> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = names;
-        Ok(HashMap::new())
+        let _ = (app, names);
+        return Ok(HashMap::new());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // AppKit lookups run on the main thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(macos::app_names(&names));
+        })
+        .map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
     }
 }
 

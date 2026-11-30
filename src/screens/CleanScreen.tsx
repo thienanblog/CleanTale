@@ -18,7 +18,7 @@ import { AlertTriangle, Eye, Lock, ShieldCheck, Sparkles } from "lucide-react";
 interface Props {
   rules: Map<string, Rule>;
   onHistoryChanged: () => void;
-  onError: (message: string) => void;
+  onError: (message: string | null) => void;
 }
 
 export function CleanScreen({ rules, onHistoryChanged, onError }: Props) {
@@ -33,7 +33,10 @@ export function CleanScreen({ rules, onHistoryChanged, onError }: Props) {
 
   async function runScan(keepResult = false) {
     setBusy("scan");
-    if (!keepResult) setResult(null);
+    if (!keepResult) {
+      setResult(null);
+      onError(null);
+    }
     try {
       const report = await api.scan();
       setScan(report);
@@ -49,6 +52,7 @@ export function CleanScreen({ rules, onHistoryChanged, onError }: Props) {
 
   async function runClean() {
     setBusy("clean");
+    onError(null);
     try {
       setResult(await api.clean([...selected]));
       onHistoryChanged();
@@ -66,8 +70,8 @@ export function CleanScreen({ rules, onHistoryChanged, onError }: Props) {
   const groups = scan?.groups ?? [];
   const safe = groups.filter((g) => g.preselected);
   const review = groups.filter((g) => !g.preselected);
-  const chosen = groups.filter((g) => selected.has(g.id));
-  const chosenBytes = useMemo(() => chosen.reduce((s, g) => s + g.bytes, 0), [chosen]);
+  const chosen = useMemo(() => (scan?.groups ?? []).filter((g) => selected.has(g.id)), [scan, selected]);
+  const chosenBytes = chosen.reduce((s, g) => s + g.bytes, 0);
 
   function toggleAll(ids: string[], on: boolean) {
     setSelected((prev) => {
