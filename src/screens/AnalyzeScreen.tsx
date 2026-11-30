@@ -33,11 +33,16 @@ const LIST_LIMIT = 100;
 
 type Phase = "start" | "running" | "done";
 
-/** A chosen entry, with the folders above it so a nested choice is not counted twice. */
+/** A chosen entry, with the folders above it so a nested choice is not counted twice, and the
+ * analysis it came from: node ids are only meaningful within one tree. */
 interface Chosen {
   entry: AnalyzeEntry;
   ancestors: number[];
+  treeId: number;
 }
+
+/** A listing with the analysis it belongs to. */
+type Shown = AnalyzeListing & { treeId: number };
 
 function protectionText(t: Strings, p: Protection) {
   switch (p) {
@@ -53,6 +58,10 @@ function protectionText(t: Strings, p: Protection) {
       return t.protSecrets;
     case "unreadable":
       return t.protUnreadable;
+    case "incomplete":
+      return t.protIncomplete;
+    case "unavailable":
+      return t.protUnavailable;
   }
 }
 
@@ -73,7 +82,7 @@ export function AnalyzeScreen({ onTrashed }: { onTrashed: () => void }) {
   const [progress, setProgress] = useState<AnalyzeProgress | null>(null);
   const [paused, setPaused] = useState(false);
   const [result, setResult] = useState<AnalysisResult | null>(null);
-  const [listing, setListing] = useState<AnalyzeListing | null>(null);
+  const [listing, setListing] = useState<Shown | null>(null);
   const [chosen, setChosen] = useState<Map<number, Chosen>>(new Map());
   const [hovered, setHovered] = useState<number | null>(null);
   const [focusId, setFocusId] = useState<number | null>(null);
@@ -82,6 +91,9 @@ export function AnalyzeScreen({ onTrashed }: { onTrashed: () => void }) {
   const [report, setReport] = useState<AnalyzeTrashReport | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const runTicket = useRef(0);
+  // The analysis on screen and the latest folder request: late answers of older ones are dropped.
+  const currentTree = useRef<number | null>(null);
+  const loadTicket = useRef(0);
   // The backend runs one walk at a time; a new one waits for a cancelled one to settle.
   const inflight = useRef<Promise<unknown> | null>(null);
   // Progress events of older walks are dropped by generation.
@@ -108,11 +120,15 @@ export function AnalyzeScreen({ onTrashed }: { onTrashed: () => void }) {
   }, []);
 
   async function load(treeId: number, nodeId?: number) {
+    const mine = ++loadTicket.current;
     try {
-      setListing(await api.analyzeList(treeId, nodeId, LIST_LIMIT));
+      const data = await api.analyzeList(treeId, nodeId, LIST_LIMIT);
+      if (mine !== loadTicket.current || treeId !== currentTree.current) return;
+      setListing({ ...data, treeId });
       setFocusId(null);
       setHovered(null);
     } catch (e) {
+      if (mine !== loadTicket.current || treeId !== currentTree.current) return;
       if (String(e) === ANALYZE_STALE) {
         setMessage(t.staleTree);
         setPhase("start");
@@ -128,6 +144,8 @@ export function AnalyzeScreen({ onTrashed }: { onTrashed: () => void }) {
     setPaused(false);
     setChosen(new Map());
     setListing(null);
+    currentTree.current = null;
+    loadTicket.current++;
     setPhase("running");
     try {
       while (inflight.current) await inflight.current.catch(() => {});
@@ -142,6 +160,7 @@ export function AnalyzeScreen({ onTrashed }: { onTrashed: () => void }) {
       request.then(clear, clear);
       const r = await request;
       if (mine !== runTicket.current) return;
+      currentTree.current = r.treeId;
       setResult(r);
       setPhase("done");
       api.analyzeLast().then(setSummary).catch(() => {});
@@ -199,27 +218,33 @@ export function AnalyzeScreen({ onTrashed }: { onTrashed: () => void }) {
   }, [listing, t]);
 
   // Chosen entries without the ones inside another chosen folder.
-  const effective = [...chosen.values()].filter((c) => !c.ancestors.some((a) => chosen.has(a)));
+  const effective = [...chosen.values()].filter(
+    (c) => c.treeId === result?.treeId && !c.ancestors.some((a) => chosen.has(a)),
+  );
   const chosenBytes = effective.reduce((s, c) => s + c.entry.bytes, 0);
 
   function toggle(entry: AnalyzeEntry, on: boolean) {
     setChosen((prev) => {
       const next = new Map(prev);
-      if (on && listing) next.set(entry.id, { entry, ancestors: listing.trail.map((c) => c.id) });
+      if (on && listing) next.set(entry.id, { entry, ancestors: listing.trail.map((c) => c.id), treeId: listing.treeId });
       else next.delete(entry.id);
       return next;
     });
   }
 
   async function confirmTrash() {
-    if (!result) return;
+    // The ids and the tree id sent together always come from the same analysis.
+    const treeId = result?.treeId;
+    if (treeId === undefined || treeId !== currentTree.current) return;
+    const ids = effective.filter((c) => c.treeId === treeId).map((c) => c.entry.id);
+    if (ids.length === 0) return;
     setTrashing(true);
     try {
-      const r = await api.analyzeTrash(result.treeId, effective.map((c) => c.entry.id));
+      const r = await api.analyzeTrash(treeId, ids);
       setReport(r);
       setChosen(new Map());
       onTrashed();
-      await load(result.treeId, listing?.node.id);
+      await load(treeId, listing?.node.id);
     } catch (e) {
       setMessage(String(e) === ANALYZE_STALE ? t.staleTree : `${t.errorPrefix} ${String(e)}`);
     } finally {
@@ -442,7 +467,7 @@ export function AnalyzeScreen({ onTrashed }: { onTrashed: () => void }) {
                     >
                       <Checkbox
                         checked={chosen.has(e.id)}
-                        disabled={e.protection !== null || trashing}
+                        disabled={e.protection !== null || trashing || listing.treeId !== result?.treeId}
                         onCheckedChange={(v) => toggle(e, v === true)}
                         aria-label={e.name}
                       />

@@ -79,10 +79,13 @@ React UI ──invoke(group ids only)──▶ Tauri commands (src-tauri/src/lib
 6. Anything that changed between planning and removal is refused, not removed.
 7. A group that was replaced or grew past what the user reviewed is refused until a new scan.
 8. The analyzer only moves entries of the tree from the current run, after the user confirms the list.
-   It refuses the analyzed folder itself, anything inside `~/Library`, the home folder and its standard
-   folders themselves (Desktop, Documents, Downloads…), photo and music libraries, secret-looking folders,
-   anything holding one of those, unreadable folders, and any entry whose identity (or any parent's, up to
-   the root) changed since the walk. A saved analysis is display only.
+   It refuses the analyzed folder itself, anything inside `~/Library` (also through a link), the home
+   folder and its standard folders themselves (Desktop, Documents, Downloads…), photo and music
+   libraries and secret-looking folders (anywhere in the path, also above the analyzed folder), anything
+   holding one of those, unreadable folders and folders with unread parts, and any entry whose identity
+   (or any parent's, up to the root) changed since the walk. A folder is walked again right before the
+   move and must match what was reviewed. Without a known home folder, or on a platform without stable
+   file identities (Windows for now), nothing moves. A saved analysis is display only.
 
 A change that touches `walk.rs`, `clean.rs`, `analyze.rs`, `roots.rs`, `remover.rs` or the deny list needs a test that
 proves the invariant still holds, and it counts as high risk in review.

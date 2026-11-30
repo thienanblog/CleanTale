@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use cleantale_core::analyze::{self, AnalysisSummary, Control, Listing, Tree, TrashReport};
+use cleantale_core::analyze::{self, AnalysisSummary, Control, Guards, Listing, Tree, TrashReport};
 use cleantale_core::history::{self, HistoryEntry};
 use cleantale_core::remover::SystemRemover;
 use cleantale_core::roots::real_home_dir;
@@ -58,6 +58,11 @@ fn target_path(state: &AppState, target: &str) -> Result<PathBuf, String> {
         OTHER => state.analysis.other.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(|| "no folder chosen".to_string()),
         _ => Err("unknown target".to_string()),
     }
+}
+
+/// The protected home locations, or None when the home folder is unknown (then nothing moves).
+fn guards() -> Option<Guards> {
+    home_dir().map(|h| Guards::new(&h))
 }
 
 fn display_name(path: &std::path::Path) -> String {
@@ -175,12 +180,20 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, AppState>, target: S
         analyze::analyze(&root, &skip, &walk_control, &progress)
     })
     .await;
-    *state.analysis.running.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    // Publish and end the walk in one step while holding `running`: no other walk can start in
+    // between, and only the newest generation's tree is ever published.
+    let mut running = state.analysis.running.lock().unwrap_or_else(|e| e.into_inner());
+    if running.as_ref().is_some_and(|c| Arc::ptr_eq(c, &control)) {
+        *running = None;
+    }
     let tree = match result {
         Ok(Ok(tree)) => tree,
         Ok(Err(_)) => return Err(CANCELLED.into()),
         Err(e) => return Err(format!("analysis failed: {e}")),
     };
+    if state.analysis.generation.load(Ordering::SeqCst) != generation {
+        return Err(CANCELLED.into());
+    }
     let summary = AnalysisSummary::from_tree(&tree, &target, now_secs());
     if let Err(e) = analyze::save_summary(&state.analysis_file, &summary) {
         eprintln!("saved analysis: {e}");
@@ -196,6 +209,7 @@ pub async fn analyze_start(app: AppHandle, state: State<'_, AppState>, target: S
         duration_ms: summary.duration_ms,
     };
     *state.analysis.tree.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, tree));
+    drop(running);
     Ok(result)
 }
 
@@ -236,7 +250,7 @@ pub fn analyze_list(state: State<'_, AppState>, tree_id: u64, node_id: Option<u3
         return Err(STALE.into());
     }
     let limit = limit.unwrap_or(50).clamp(1, 500) as usize;
-    tree.listing(node_id.unwrap_or(0), limit, home_dir().as_deref()).ok_or_else(|| "not in this analysis".to_string())
+    tree.listing(node_id.unwrap_or(0), limit, guards().as_ref()).ok_or_else(|| "not in this analysis".to_string())
 }
 
 /// Shows an entry of the current tree in Finder.
@@ -268,14 +282,18 @@ pub async fn analyze_reveal(app: AppHandle, state: State<'_, AppState>, tree_id:
 /// the engine: protected entries and anything changed since the walk are refused.
 #[tauri::command]
 pub async fn analyze_trash(state: State<'_, AppState>, tree_id: u64, node_ids: Vec<u32>) -> Result<TrashReport, String> {
-    // The tree is taken out while the files move, so a list or a second trash call waits for it.
-    let (id, mut tree) = state.analysis.tree.lock().unwrap_or_else(|e| e.into_inner()).take().ok_or(STALE)?;
-    if id != tree_id {
-        *state.analysis.tree.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, tree));
-        return Err(STALE.into());
-    }
+    // The id is checked before the tree is taken out; while the files move, a list or a second
+    // trash call is refused as stale.
+    let (id, mut tree) = {
+        let mut slot = state.analysis.tree.lock().unwrap_or_else(|e| e.into_inner());
+        match slot.as_ref() {
+            Some((id, _)) if *id == tree_id && state.analysis.generation.load(Ordering::SeqCst) == tree_id => {}
+            _ => return Err(STALE.into()),
+        }
+        slot.take().ok_or(STALE)?
+    };
     let (tree, report) = tauri::async_runtime::spawn_blocking(move || {
-        let report = analyze::trash(&mut tree, &node_ids, home_dir().as_deref(), &SystemRemover::new());
+        let report = analyze::trash(&mut tree, &node_ids, guards().as_ref(), &SystemRemover::new());
         (tree, report)
     })
     .await

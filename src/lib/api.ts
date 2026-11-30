@@ -200,7 +200,15 @@ export interface AnalyzeProgress {
 }
 
 /** Why an entry cannot be moved to the Trash from the analyzer. */
-export type Protection = "root" | "library" | "standardFolder" | "mediaLibrary" | "secrets" | "unreadable";
+export type Protection =
+  | "root"
+  | "library"
+  | "standardFolder"
+  | "mediaLibrary"
+  | "secrets"
+  | "unreadable"
+  | "incomplete"
+  | "unavailable";
 
 export interface AnalyzeEntry {
   id: number;
