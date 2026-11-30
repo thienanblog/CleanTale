@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Privacy check before every commit (see AGENTS.md). Enable with: git config core.hooksPath .githooks
+exec "$(git rev-parse --show-toplevel)/scripts/check-privacy.sh"
