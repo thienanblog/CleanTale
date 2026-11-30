@@ -49,6 +49,7 @@ export interface Scanner {
   viewSaved: boolean;
   setViewSaved: (on: boolean) => void;
   disk: DiskSpace | null;
+  refreshDisk: () => void;
   runScan: (options?: { keepResult?: boolean; scope?: Scope }) => Promise<void>;
   cancelScan: () => void;
   runClean: () => Promise<boolean>;
@@ -278,6 +279,7 @@ export function useScanner(
     viewSaved,
     setViewSaved: showSaved,
     disk,
+    refreshDisk,
     runScan,
     cancelScan,
     runClean,

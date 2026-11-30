@@ -19,6 +19,9 @@ use objc2_foundation::{
 };
 
 const BOOKMARK_FILE: &str = "library-access.bookmark";
+/// Grants for the space analyzer: the home folder, and the last other folder the user picked.
+pub const HOME_BOOKMARK: &str = "home-access.bookmark";
+pub const OTHER_BOOKMARK: &str = "other-access.bookmark";
 
 /// True when this build runs inside App Sandbox (Mac App Store build).
 pub fn sandboxed() -> bool {
@@ -48,8 +51,13 @@ fn keep_accessing(url: Retained<NSURL>) -> bool {
 
 /// Resolves the saved bookmark at launch. Returns true when access was restored.
 pub fn restore_access(data_dir: &Path) -> bool {
-    let file = data_dir.join(BOOKMARK_FILE);
-    let Ok(bytes) = std::fs::read(&file) else { return false };
+    restore_bookmark(data_dir, BOOKMARK_FILE).is_some()
+}
+
+/// Resolves one saved bookmark and keeps accessing it. Returns the folder it points to.
+pub fn restore_bookmark(data_dir: &Path, name: &str) -> Option<PathBuf> {
+    let file = data_dir.join(name);
+    let Ok(bytes) = std::fs::read(&file) else { return None };
     let data = NSData::with_bytes(&bytes);
     let mut stale = Bool::NO;
     // SAFETY: `stale` is a valid pointer for the duration of the call.
@@ -63,15 +71,20 @@ pub fn restore_access(data_dir: &Path) -> bool {
     };
     let Ok(url) = url else {
         let _ = std::fs::remove_file(&file);
-        return false;
+        return None;
     };
     if stale.as_bool() {
-        let _ = save_bookmark(&url, data_dir);
+        let _ = save_bookmark_as(&url, data_dir, name);
     }
-    keep_accessing(url)
+    let path = url.path().map(|p| PathBuf::from(p.to_string()));
+    if keep_accessing(url) { path } else { None }
 }
 
 fn save_bookmark(url: &NSURL, data_dir: &Path) -> Result<(), String> {
+    save_bookmark_as(url, data_dir, BOOKMARK_FILE)
+}
+
+fn save_bookmark_as(url: &NSURL, data_dir: &Path, name: &str) -> Result<(), String> {
     let data = url
         .bookmarkDataWithOptions_includingResourceValuesForKeys_relativeToURL_error(
             NSURLBookmarkCreationOptions::WithSecurityScope,
@@ -80,7 +93,7 @@ fn save_bookmark(url: &NSURL, data_dir: &Path) -> Result<(), String> {
         )
         .map_err(|e| e.localizedDescription().to_string())?;
     std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
-    std::fs::write(data_dir.join(BOOKMARK_FILE), data.to_vec()).map_err(|e| e.to_string())
+    std::fs::write(data_dir.join(name), data.to_vec()).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -116,6 +129,57 @@ pub fn request_access(mtm: MainThreadMarker, data_dir: &Path, message: &str, pro
     save_bookmark(&url, data_dir)?;
     keep_accessing(url);
     Ok(GrantOutcome::Granted)
+}
+
+/// Which folder the space analyzer asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnalyzeFolder {
+    /// The home folder itself (the panel refuses anything else).
+    Home,
+    /// Any folder the user picks.
+    Other,
+}
+
+/// Shows the open panel for the space analyzer (main thread). Returns the outcome and, when
+/// granted, the folder. The grant is kept as a bookmark so a later launch can analyze it again.
+pub fn request_folder(
+    mtm: MainThreadMarker,
+    data_dir: &Path,
+    kind: AnalyzeFolder,
+    message: &str,
+    prompt: &str,
+) -> Result<(GrantOutcome, Option<PathBuf>), String> {
+    let home = real_home_dir().ok_or("home folder not found")?;
+    let panel = NSOpenPanel::openPanel(mtm);
+    panel.setCanChooseDirectories(true);
+    panel.setCanChooseFiles(false);
+    panel.setAllowsMultipleSelection(false);
+    let start = match kind {
+        AnalyzeFolder::Home => home.parent().map(Path::to_path_buf).unwrap_or_else(|| home.clone()),
+        AnalyzeFolder::Other => home.clone(),
+    };
+    panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(&start.to_string_lossy()))));
+    panel.setMessage(Some(&NSString::from_str(message)));
+    panel.setPrompt(Some(&NSString::from_str(prompt)));
+    if panel.runModal() != NSModalResponseOK {
+        return Ok((GrantOutcome::Cancelled, None));
+    }
+    let Some(url) = panel.URL() else { return Ok((GrantOutcome::Cancelled, None)) };
+    let picked = url.path().map(|p| PathBuf::from(p.to_string())).ok_or("no path")?;
+    let name = match kind {
+        AnalyzeFolder::Home if picked != home => return Ok((GrantOutcome::WrongFolder, None)),
+        AnalyzeFolder::Home => HOME_BOOKMARK,
+        AnalyzeFolder::Other => OTHER_BOOKMARK,
+    };
+    save_bookmark_as(&url, data_dir, name)?;
+    keep_accessing(url);
+    Ok((GrantOutcome::Granted, Some(picked)))
+}
+
+/// Shows `path` selected in a Finder window.
+pub fn reveal_in_finder(path: &Path) -> bool {
+    let workspace = NSWorkspace::sharedWorkspace();
+    workspace.selectFile_inFileViewerRootedAtPath(Some(&NSString::from_str(&path.to_string_lossy())), &NSString::from_str(""))
 }
 
 /// Names that identify running apps; see [`RunningApps`].

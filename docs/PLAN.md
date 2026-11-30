@@ -79,11 +79,12 @@ Windows: Microsoft Store MSIX with `runFullTrust`. Phase 0 for Windows checks th
 | 1 | Core: project scaffold, rule schema and loader, parallel scanner, safety guards, trash and history, Tauri commands with typed TS bindings, unit and safety tests (symlink escape, deny list, running app, age), first macOS rule set. | Fable, high (deletes user files; the engine design sets the safety of everything after it). Ran on Opus because the session was not switched. | Done: engine, 18 safety tests, minimal UI. Codex adversarial review focused on wrong-file deletion. |
 | 2 | Done. UI: the four mockup screens (scan results by tier, review and confirm, history, settings), onboarding with the folder grant, i18n vi/en, empty and error states. | Opus, medium | Shippable macOS UI. |
 | 2b | UI layout A. Done: sidebar with features on top and Settings at the bottom (one entry per rule, so new rules add views), scan hero, donut by group, ranked list with Safe/Review filter, detail card, sticky selection bar, own Radix components instead of shadcn/ui. Then, engine (PR #4) and UI: scan type (Quick = app caches, Full = all, Choose locations among catalog rules; never free folders, remembered between launches), progress ring with real cancel, the saved last scan viewable read-only with "Scan again to clean", a rule view that a scan did not cover offers to scan it, largest entries inside a group, disk space meter in the sidebar. Pause/resume is dropped while a full scan takes seconds. | Opus, medium (UI); Opus, high (engine) | A UI that grows with more rules and scan modes. |
+| 2c | Space analysis (owner decision 2026-12-01, replaces "large-file explorer, only if users ask"): a read-only tree of the home folder or another folder the user grants (open panel, app-scoped bookmark; no new entitlement), donut and drill-down list, pause, resume and cancel, saved last result (display only), "Show in Finder", and moving chosen entries to the Trash behind AGENTS.md invariant 8. Other apps' containers are never opened (they trigger an extra consent prompt). Measured on the developer Mac (not sandboxed): about 715 GB, 7 million files, about 2 minutes, about 440 MB peak memory; a smaller tree node is a follow-up. | Opus, high | Answers "what fills my disk", not only caches. |
 | 3 | Mac App Store release: entitlements, signing, App Store Connect listing, screenshots, review notes. | Opus, medium | v1.0 on the Mac App Store. |
 | 4 | Windows: generic locations (`%TEMP%`, per-user crash dumps and caches, thumbnail cache; admin-only locations out of v1), verified under MSIX with `runFullTrust`; Microsoft Store listing. | Opus, high | v1.0 on the Microsoft Store. |
 | 5 | v1.1 Duplicate finder: user-chosen folders, size then BLAKE3 hash, keep rule (oldest, newest, preferred folder), always keep one copy, skip iCloud and Photos library. | Opus, high | v1.1 on both stores. |
 
-Later candidates, only if users ask: large-file explorer. Docker and developer-cache cleanup is out of scope: the sandbox blocks running the `docker` CLI on macOS, and deleting Docker files directly corrupts Docker.
+Docker and developer-cache cleanup is out of scope: the sandbox blocks running the `docker` CLI on macOS, and deleting Docker files directly corrupts Docker.
 
 ## Verified in phase 2 (sandboxed, ad-hoc signed build)
 
@@ -104,3 +105,6 @@ Later candidates, only if users ask: large-file explorer. Docker and developer-c
 - Generic Windows locations reachable from an MSIX `runFullTrust` app (phase 4 spike).
 - Extend the deny list as real apps that keep non-regenerable data in `~/Library/Caches` are found (seeded in phase 1: Apple system caches, updater staging, names with secret/credential/token/password/keychain).
 - Whether Microsoft Store individual developer registration is still free.
+- Space analysis in the sandboxed build: which folders inside the granted home stay unreadable, whether
+  reading inside a Photos library or Desktop/Documents/Downloads shows any extra macOS prompt, and the
+  real scan time and memory there.

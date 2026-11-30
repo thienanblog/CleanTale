@@ -4,6 +4,7 @@
 //! picks group ids; [`clean::clean`] checks those ids again and removes a freshly planned set of
 //! old entries, by default to the Trash.
 
+pub mod analyze;
 pub mod breakdown;
 pub mod catalog;
 pub mod clean;
