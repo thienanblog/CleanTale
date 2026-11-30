@@ -7,8 +7,8 @@ export const segmentList = "inline-flex w-fit gap-0.5 rounded-lg bg-track p-[3px
 export const segmentItem = cn(
   "inline-flex h-8 items-center gap-1.5 rounded-md px-3.5 text-[13px] font-semibold text-ink-2 transition-colors",
   "hover:text-ink focus-visible:outline-2",
-  "data-[state=active]:bg-surface data-[state=active]:text-ink data-[state=active]:shadow-[0_1px_2px_rgba(20,25,34,0.12)]",
-  "data-[state=on]:bg-surface data-[state=on]:text-ink data-[state=on]:shadow-[0_1px_2px_rgba(20,25,34,0.12)]",
+  "data-[state=active]:bg-surface data-[state=active]:text-ink data-[state=active]:shadow-raised",
+  "data-[state=on]:bg-surface data-[state=on]:text-ink data-[state=on]:shadow-raised",
 );
 
 export function Tabs({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.Root>) {

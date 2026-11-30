@@ -6,7 +6,7 @@ import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from "@/components/ui/dialog";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Segmented } from "@/components/ui/segmented";
 import { Panel, Tag } from "@/components/ui/tag";
 import { Donut, ScanRing, type Slice } from "@/components/Donut";
 import { Screen } from "@/components/Screen";
@@ -53,8 +53,9 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
   );
   const chosen = (scan?.groups ?? []).filter((g) => selected.has(g.id));
   const chosenBytes = chosen.reduce((s, g) => s + g.bytes, 0);
-  // The selection spans every view; say so when some of it is outside this one.
-  const chosenElsewhere = ruleFilter ? chosen.filter((g) => g.ruleId !== ruleFilter).length : 0;
+  // The selection spans every view and filter; say so when some of it is not in the list shown.
+  const listedIds = new Set(listed.map((r) => r.group.id));
+  const chosenElsewhere = chosen.filter((g) => !listedIds.has(g.id)).length;
 
   const slices: Slice[] = useMemo(() => {
     const top = ranked.slice(0, PALETTE.length).map((r) => ({ id: r.group.id, label: label(r.group), bytes: r.group.bytes, color: r.color }));
@@ -152,6 +153,11 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
     );
   }
 
+  // With nothing found: an unreadable rule shows only its warning, and the machine-wide "tidy"
+  // message needs the overview with every rule read.
+  const ruleUnreadable = !!ruleFilter && scan.unavailableRules.includes(ruleFilter);
+  const machineTidy = !ruleFilter && scan.unavailableRules.length === 0;
+
   const footer = (
     <footer className="flex shrink-0 items-center gap-4 border-t bg-surface px-7 py-3.5">
       <ShieldCheck className="size-5 shrink-0 text-ok" aria-hidden />
@@ -201,11 +207,15 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
         )}
 
         {ranked.length === 0 ? (
-          <Panel className="flex flex-col items-center gap-2 p-10 text-center">
-            <CheckCircle2 className="size-8 text-ok" aria-hidden />
-            <p className="font-bold">{t.cleanTitle}</p>
-            <p className="text-[13px] text-ink-3">{t.cleanBody}</p>
-          </Panel>
+          ruleUnreadable ? null : machineTidy ? (
+            <Panel className="flex flex-col items-center gap-2 p-10 text-center">
+              <CheckCircle2 className="size-8 text-ok" aria-hidden />
+              <p className="font-bold">{t.cleanTitle}</p>
+              <p className="text-[13px] text-ink-3">{t.cleanBody}</p>
+            </Panel>
+          ) : (
+            <Panel className="p-10 text-center text-[13px] text-ink-3">{t.ruleEmpty}</Panel>
+          )
         ) : (
           <div className="grid items-start gap-5 min-[1060px]:grid-cols-[290px_minmax(0,1fr)]">
             <div className="grid gap-5 min-[760px]:max-[1059px]:grid-cols-2">
@@ -226,8 +236,8 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
                 <div className="grid grid-cols-2 gap-2">
                   <Stat label={t.statGroups} value={String(ranked.length)} />
                   <Stat
-                    label={t.statKept}
-                    value={ranked.reduce((s, r) => s + r.group.keptRecent, 0).toLocaleString(lang === "vi" ? "vi-VN" : "en-US")}
+                    label={t.statFiles}
+                    value={ranked.reduce((s, r) => s + r.group.files, 0).toLocaleString(lang === "vi" ? "vi-VN" : "en-US")}
                   />
                 </div>
               </Panel>
@@ -238,13 +248,16 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
               <div className="flex flex-wrap items-center justify-between gap-3 px-3 pt-2 pb-3">
                 <h2 className="text-[13px] font-semibold">{t.rankingTitle}</h2>
                 <div className="flex items-center gap-2">
-                  <Tabs value={filter} onValueChange={(v) => setFilter(v as Filter)}>
-                    <TabsList>
-                      <TabsTrigger value="all">{t.filterAll}</TabsTrigger>
-                      <TabsTrigger value="safe">{t.filterSafe}</TabsTrigger>
-                      <TabsTrigger value="review">{t.filterReview}</TabsTrigger>
-                    </TabsList>
-                  </Tabs>
+                  <Segmented<Filter>
+                    label={t.rankingTitle}
+                    value={filter}
+                    onChange={setFilter}
+                    options={[
+                      { value: "all", label: t.filterAll },
+                      { value: "safe", label: t.filterSafe },
+                      { value: "review", label: t.filterReview },
+                    ]}
+                  />
                   {selectable.length > 0 && (
                     <Button variant="ghost" size="sm" onClick={toggleAll}>
                       {allOn ? t.selectNone : t.selectAll}

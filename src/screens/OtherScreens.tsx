@@ -174,6 +174,7 @@ export function SettingsScreen(props: { rules: Rule[]; access: AccessStatus | nu
             </div>
             <p className="text-ink-2">{t.privacy}</p>
             <p className="text-ink-2">{t.updates}</p>
+            <p className="text-xs text-ink-3">{t.fontLicense}</p>
           </Panel>
         </TabsContent>
       </Tabs>

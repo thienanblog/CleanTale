@@ -144,7 +144,7 @@ function NavItem(props: { icon: ReactNode; label: string; count?: string; active
       className={cn(
         "flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13.5px] transition-colors [&>svg]:size-4 [&>svg]:shrink-0",
         props.active
-          ? "bg-surface font-semibold text-ink shadow-[0_1px_2px_rgba(20,25,34,0.08)]"
+          ? "bg-surface font-semibold text-ink shadow-raised"
           : "text-ink-2 hover:bg-surface/60",
       )}
     >

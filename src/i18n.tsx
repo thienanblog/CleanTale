@@ -91,7 +91,7 @@ const vi = {
   groupsCount: (n: number) => `${n} nhóm`,
   canFree: "Có thể dọn",
   statGroups: "Nhóm",
-  statKept: "Giữ lại (mới dùng)",
+  statFiles: "Tệp có thể dọn",
   whySafe: "Vì sao an toàn",
   tagSafe: "An toàn",
   tagReview: "Lớn · cần xem",
@@ -101,8 +101,10 @@ const vi = {
   reviewAndTrash: "Xem lại & chuyển vào Thùng rác",
   chartLabel: "Biểu đồ vòng: dung lượng có thể dọn theo nhóm",
   emptyFilter: "Không có nhóm nào trong mục này.",
-  selectedElsewhere: (n: number) => `Gồm ${n} nhóm ở mục khác.`,
-  historyTotal: (size: string) => `Đã giải phóng tổng cộng ${size}`,
+  selectedElsewhere: (n: number) => `Gồm ${n} nhóm không hiện trong danh sách này.`,
+  ruleEmpty: "Mục này không có gì cần dọn lúc này.",
+  fontLicense: "Phông chữ Be Vietnam Pro dùng giấy phép SIL Open Font License 1.1.",
+  historyTotal: (size: string) => `Đã chuyển vào Thùng rác qua các lần dưới đây: ${size}`,
 };
 
 export type Strings = typeof vi;
@@ -194,7 +196,7 @@ const en: Strings = {
   groupsCount: (n) => `${n} ${n === 1 ? "group" : "groups"}`,
   canFree: "Can be freed",
   statGroups: "Groups",
-  statKept: "Kept (recently used)",
+  statFiles: "Files to clean",
   whySafe: "Why it's safe",
   tagSafe: "Safe",
   tagReview: "Large · review",
@@ -204,8 +206,10 @@ const en: Strings = {
   reviewAndTrash: "Review & move to Trash",
   chartLabel: "Donut chart: space you can free, by group",
   emptyFilter: "No groups in this view.",
-  selectedElsewhere: (n) => `Includes ${n} ${n === 1 ? "group" : "groups"} from other views.`,
-  historyTotal: (size) => `Freed ${size} in total`,
+  selectedElsewhere: (n) => `Includes ${n} ${n === 1 ? "group" : "groups"} not shown in this list.`,
+  ruleEmpty: "Nothing to clean here right now.",
+  fontLicense: "The Be Vietnam Pro font is licensed under the SIL Open Font License 1.1.",
+  historyTotal: (size) => `Moved to Trash across these runs: ${size}`,
 };
 
 const STORAGE_KEY = "cleantale.lang";
