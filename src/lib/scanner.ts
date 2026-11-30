@@ -42,6 +42,8 @@ export interface Scanner {
   customIds: Set<string>;
   toggleCustom: (id: string, on: boolean) => void;
   locations: Location[];
+  /** Reads location availability again (after the folder grant). */
+  refreshLocations: () => void;
   /** Saved summary of the last completed scan; display only. */
   lastSummary: ScanSummary | null;
   viewSaved: boolean;
@@ -118,22 +120,8 @@ export function useScanner(
   const minGeneration = useRef(0);
 
   const refreshDisk = () => api.diskSpace().then(setDisk).catch(() => setDisk(null));
-  const refreshSummary = () =>
-    api
-      .lastScan()
-      .then((summary) => {
-        setLastSummary(summary);
-        // App names for the saved result too; names from the live scan win.
-        const folders = (summary?.groups ?? []).map((g) => g.child).filter((c): c is string => !!c);
-        if (folders.length > 0)
-          api
-            .appNames(folders)
-            .then((n) => setNames((prev) => ({ ...n, ...prev })))
-            .catch(() => {});
-      })
-      .catch(() => {});
-
-  useEffect(() => {
+  const refreshSummary = () => api.lastScan().then(setLastSummary).catch(() => {});
+  const refreshLocations = () =>
     api
       .locations()
       .then((list) => {
@@ -142,6 +130,22 @@ export function useScanner(
         setCustomIds((prev) => prev ?? new Set(list.map((l) => l.id)));
       })
       .catch(() => {});
+
+  // App names for the saved result, looked up only when it is shown (the lookup runs on the
+  // main thread on macOS); names already known are kept.
+  function showSaved(on: boolean) {
+    setViewSaved(on);
+    if (!on || !lastSummary) return;
+    const missing = lastSummary.groups.map((g) => g.child).filter((c): c is string => !!c && !(c in names));
+    if (missing.length > 0)
+      api
+        .appNames(missing)
+        .then((n) => setNames((prev) => ({ ...n, ...prev })))
+        .catch(() => {});
+  }
+
+  useEffect(() => {
+    refreshLocations();
     refreshSummary();
     refreshDisk();
     let alive = true;
@@ -161,8 +165,8 @@ export function useScanner(
 
   async function runScan(options: { keepResult?: boolean; scope?: Scope } = {}) {
     const keepResult = options.keepResult ?? false;
-    const requested: Scope = options.scope ??
-      (keepResult && scannedScope ? scannedScope : { mode, ids: [...(customIds ?? [])] });
+    const picked = locations.length > 0 ? locations.filter((l) => l.available && customIds?.has(l.id)).map((l) => l.id) : [...(customIds ?? [])];
+    const requested: Scope = options.scope ?? (keepResult && scannedScope ? scannedScope : { mode, ids: picked });
     // Saved ids can outlive a catalog change; the engine refuses unknown ids and an empty list.
     // Drop unknown ids, and fall back to a full scan when none is left.
     const known = new Set(rules.map((r) => r.id));
@@ -269,9 +273,10 @@ export function useScanner(
       setCustomIds(next);
     },
     locations,
+    refreshLocations,
     lastSummary,
     viewSaved,
-    setViewSaved,
+    setViewSaved: showSaved,
     disk,
     runScan,
     cancelScan,

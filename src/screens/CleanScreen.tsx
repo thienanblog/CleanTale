@@ -24,8 +24,12 @@ type Filter = "all" | "safe" | "review";
 /** A group as shown: from the live scan, or from the saved summary (no path, nothing selectable). */
 type Row = Pick<
   Group,
-  "id" | "ruleId" | "child" | "tier" | "bytes" | "files" | "preselected" | "ownerRunning" | "keptRecent" | "newestModified"
-> & { path: string | null };
+  "id" | "ruleId" | "child" | "tier" | "bytes" | "files" | "preselected" | "keptRecent" | "newestModified"
+> & {
+  path: string | null;
+  /** null: unknown (a saved result does not record running apps). */
+  ownerRunning: boolean | null;
+};
 
 interface Props {
   scanner: Scanner;
@@ -34,7 +38,13 @@ interface Props {
   ruleFilter: string | null;
 }
 
-const daysSince = (secs: number) => Math.floor((Date.now() / 1000 - secs) / 86400);
+/** Local calendar days between a time and today (0 = today, 1 = yesterday). */
+function daysSince(secs: number) {
+  const then = new Date(secs * 1000);
+  const now = new Date();
+  const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  return Math.max(0, Math.round((day(now) - day(then)) / 86_400_000));
+}
 
 function modeLabel(t: Strings, mode: ScanMode) {
   return mode === "quick" ? t.modeQuick : mode === "full" ? t.modeFull : t.modeCustom;
@@ -65,7 +75,7 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
     const rows: Row[] = scan
       ? scan.groups
       : saved
-        ? saved.groups.map((g) => ({ ...g, preselected: false, ownerRunning: false, keptRecent: 0, path: null }))
+        ? saved.groups.map((g) => ({ ...g, preselected: false, ownerRunning: null, keptRecent: 0, path: null }))
         : [];
     return rows
       .filter((g) => !ruleFilter || g.ruleId === ruleFilter)
@@ -73,9 +83,19 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
       .map((g, i) => ({ group: g, rank: i + 1, color: i < PALETTE.length ? PALETTE[i] : OTHER_COLOR }));
   }, [scan, saved, ruleFilter]);
   const viewBytes = ranked.reduce((s, r) => s + r.group.bytes, 0);
+  // A saved result cannot tell safe from running, so it is shown unfiltered.
+  const shownFilter: Filter = readOnly ? "all" : filter;
   const listed = ranked.filter(({ group: g }) =>
-    filter === "all" ? true : filter === "safe" ? g.tier === "safe" && !g.ownerRunning : g.tier === "review" || g.ownerRunning,
+    shownFilter === "all"
+      ? true
+      : shownFilter === "safe"
+        ? g.tier === "safe" && !g.ownerRunning
+        : g.tier === "review" || !!g.ownerRunning,
   );
+  // The saved summary keeps only the largest groups; its totals still cover the whole scan.
+  const partial = saved !== null && saved.groups.length < saved.groupCount;
+  const centerBytes = partial && !ruleFilter ? saved.totalBytes : viewBytes;
+  const centerGroups = partial && !ruleFilter ? saved.groupCount : ranked.length;
   const chosen = (scan?.groups ?? []).filter((g) => selected.has(g.id));
   const chosenBytes = chosen.reduce((s, g) => s + g.bytes, 0);
   // The selection spans every view and filter; say so when some of it is not in the list shown.
@@ -184,7 +204,8 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
   const unavailable = scan?.unavailableRules ?? saved?.unavailableRules ?? [];
   const ruleUnreadable = !!ruleFilter && unavailable.includes(ruleFilter);
   const ruleNotScanned = !!ruleFilter && !covered.has(ruleFilter);
-  const machineTidy = !ruleFilter && unavailable.length === 0;
+  // "Tidy" only when the overview covered every rule and read them all.
+  const machineTidy = !ruleFilter && unavailable.length === 0 && [...rules.keys()].every((id) => covered.has(id));
   const savedScope = saved ? { mode: saved.mode, ids: saved.ruleIds } : null;
 
   const footer = readOnly ? (
@@ -249,6 +270,7 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
             </span>
           </p>
         )}
+        {partial && <p className="text-[13px] text-ink-3">{t.savedPartial(saved.groups.length)}</p>}
         {unavailable.length > 0 && (
           <p className="text-[13px] text-ink-3">
             {t.unavailable(unavailable.map((id) => rules.get(id)?.title[lang] ?? id).join(", "))}
@@ -277,7 +299,7 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
               <p className="text-[13px] text-ink-3">{t.cleanBody}</p>
             </Panel>
           ) : (
-            <Panel className="p-10 text-center text-[13px] text-ink-3">{t.ruleEmpty}</Panel>
+            <Panel className="p-10 text-center text-[13px] text-ink-3">{ruleFilter ? t.ruleEmpty : t.nothingFound}</Panel>
           )
         ) : (
           <div className="grid items-start gap-5 min-[1060px]:grid-cols-[290px_minmax(0,1fr)]">
@@ -293,11 +315,11 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
                   center={
                     hoveredSlice
                       ? { top: hoveredSlice.label, big: size(hoveredSlice.bytes), sub: t.ofTotal(pct(hoveredSlice.bytes)) }
-                      : { top: t.canFree, big: size(viewBytes), sub: t.groupsCount(ranked.length) }
+                      : { top: t.canFree, big: size(centerBytes), sub: t.groupsCount(centerGroups) }
                   }
                 />
                 <div className="grid grid-cols-2 gap-2">
-                  <Stat label={t.statGroups} value={ranked.length.toLocaleString(locale)} />
+                  <Stat label={t.statGroups} value={centerGroups.toLocaleString(locale)} />
                   <Stat label={t.statFiles} value={ranked.reduce((s, r) => s + r.group.files, 0).toLocaleString(locale)} />
                 </div>
               </Panel>
@@ -316,16 +338,18 @@ export function CleanScreen({ scanner, rules, ruleFilter }: Props) {
               <div className="flex flex-wrap items-center justify-between gap-3 px-3 pt-2 pb-3">
                 <h2 className="text-[13px] font-semibold">{t.rankingTitle}</h2>
                 <div className="flex items-center gap-2">
-                  <Segmented<Filter>
-                    label={t.rankingTitle}
-                    value={filter}
-                    onChange={setFilter}
-                    options={[
-                      { value: "all", label: t.filterAll },
-                      { value: "safe", label: t.filterSafe },
-                      { value: "review", label: t.filterReview },
-                    ]}
-                  />
+                  {!readOnly && (
+                    <Segmented<Filter>
+                      label={t.rankingTitle}
+                      value={filter}
+                      onChange={setFilter}
+                      options={[
+                        { value: "all", label: t.filterAll },
+                        { value: "safe", label: t.filterSafe },
+                        { value: "review", label: t.filterReview },
+                      ]}
+                    />
+                  )}
                   {selectable.length > 0 && (
                     <Button variant="ghost" size="sm" onClick={toggleAll}>
                       {allOn ? t.selectNone : t.selectAll}
@@ -560,9 +584,9 @@ function Detail(props: {
           <Tag>{t.appRunning}</Tag>
         ) : g.tier === "review" ? (
           <Tag tone="warn">{t.tagReview}</Tag>
-        ) : (
+        ) : g.ownerRunning === false ? (
           <Tag tone="ok">{t.tagSafe}</Tag>
-        )}
+        ) : null}
         <Tag>{t.files(g.files)}</Tag>
         {g.keptRecent > 0 && <Tag>{t.keptRecent(g.keptRecent)}</Tag>}
         {g.newestModified !== null && <Tag>{t.lastChanged(t.ago(daysSince(g.newestModified)))}</Tag>}

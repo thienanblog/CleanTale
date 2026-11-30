@@ -35,6 +35,11 @@ export default function App() {
     api.rules().then(setRules).catch((e) => setError(String(e)));
   }, []);
 
+  // Locations become readable once the folder grant succeeds (onboarding or Settings).
+  useEffect(() => {
+    if (access?.ready) scanner.refreshLocations();
+  }, [access?.ready]);
+
   // "Settings…" (⌘,) in the macOS app menu.
   useEffect(() => {
     const unlisten = listen("open-settings", () => setView("settings"));
@@ -50,7 +55,9 @@ export default function App() {
     for (const g of scanner.scan?.groups ?? saved?.groups ?? []) m.set(g.ruleId, (m.get(g.ruleId) ?? 0) + g.bytes);
     return m;
   }, [scanner.scan, saved]);
-  const countedRules = scanner.scan ? scanner.scannedRules : new Set(saved?.ruleIds ?? []);
+  // A saved summary keeps only the largest groups, so its per-rule sums are shown only when complete.
+  const savedComplete = saved !== null && saved.groups.length >= saved.groupCount;
+  const countedRules = scanner.scan ? scanner.scannedRules : new Set(savedComplete ? saved.ruleIds : []);
 
   if (access === null) {
     return (
