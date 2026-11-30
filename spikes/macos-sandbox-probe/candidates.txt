@@ -1,0 +1,26 @@
+# One path per line. "~/" is the real user home (not the sandbox container).
+# Each path is a cache/log folder a CleanTale rule might target on macOS.
+~/Library/Caches
+~/Library/Caches/Google/Chrome
+~/Library/Caches/Microsoft Edge
+~/Library/Caches/com.apple.Safari
+~/Library/Caches/com.tdesktop.Telegram
+~/Library/Caches/com.vng.zalo
+~/Library/Logs
+~/Library/Application Support/Google/Chrome/Default/Code Cache
+~/Library/Application Support/Google/Chrome/Default/GPUCache
+~/Library/Application Support/discord/Cache
+~/Library/Application Support/discord/Code Cache
+~/Library/Application Support/discord/GPUCache
+~/Library/Application Support/ZaloData/Cache
+~/Library/Application Support/ZaloData/Code Cache
+~/Library/Application Support/ZaloData/GPUCache
+~/Library/Application Support/ZaloData/logs
+~/Library/Application Support/Telegram Desktop/tdata/user_data
+~/Library/Containers/com.lemon.lvoverseas/Data/Movies/CapCut/User Data/Cache
+~/Library/Containers/com.lemon.lvoverseas/Data/Library/Caches
+~/Library/Containers/com.apple.Safari/Data/Library/Caches
+~/Library/Group Containers/UBF8T346G9.com.microsoft.teams
+~/.Trash
+$DARWIN_USER_TEMP_DIR
+$DARWIN_USER_CACHE_DIR

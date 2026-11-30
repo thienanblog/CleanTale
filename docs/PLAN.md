@@ -1,0 +1,80 @@
+# CleanTale — product and delivery plan
+
+Status: draft after the first interview (2026-11-30). Free, MIT licensed.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Stack | Tauri 2, React, TypeScript, Vite, Tailwind, shadcn/ui. Core logic in Rust. |
+| Audience | Everyday users, not only developers. |
+| Platforms | macOS first, Windows after. |
+| Distribution | Mac App Store and Microsoft Store only. No direct-download build. Updates come from the stores, so the Tauri updater is not used. |
+| v1 scope | Safe cache and junk cleanup only. No Docker, Xcode or node_modules (moved out of v1). |
+| Duplicate finder | v1.1, exact content match only. |
+| Delete | Move to Trash / Recycle Bin by default. Permanent delete only when chosen per run. |
+| Rules | Generic locations only (per-user caches, logs, temp where reachable), no app-specific rules. Open YAML catalog in the repo for locations and the deny list; ships inside the app build (no remote rule download). |
+| Telemetry | None. Bugs through GitHub Issues. |
+| Background cleaning | Not in v1. Reminders only. |
+| Languages | Vietnamese and English. |
+| Minimum OS | macOS 13+, Windows 10 22H2+. |
+| Signing | Existing Apple Developer team. Microsoft Store signs MSIX packages itself. |
+| Name | CleanTale (check name availability on both stores). |
+
+## Positioning
+
+Competitors are free and built in: macOS Storage settings, Windows Storage Sense, plus CCleaner and BleachBit.
+CleanTale wins on two things:
+
+1. **Trust**: every rule says what it deletes and why it is safe; preview before cleaning; Trash by default; a history of every run; open source.
+2. **Clarity**: built-in tools hide per-app caches; CleanTale shows each app's cache with its name, icon and size, so people see where space went and choose. Rules are generic (OS cache and log locations), not tied to named third-party apps, which keeps Apple review risk low. Store metadata never names other apps.
+
+Out of scope for good: RAM cleaning, registry cleaning, "speed up" claims. They do nothing useful, can break Windows, and get apps rejected by Apple.
+
+BleachBit is GPL: do not copy its CleanerML rules into this MIT project. Write rules from our own research.
+
+## Main risk: the Mac App Store sandbox
+
+Phase 0 is done: see [the spike report](research/2026-11-30-macos-sandbox-spike.md). In short, one `~/Library` grant
+(kept as a bookmark) reaches `~/Library/Caches` and `~/Library/Logs`; protected app data, other containers and system
+temp stay out. macOS v1 cleans those generic locations only. The notes below are the original assumptions.
+
+A Mac App Store app must run in App Sandbox. Consequences to verify in phase 0:
+
+- The app only reaches folders the user grants through an open panel. Plan: onboarding asks once for `~/Library`, the app stores a security-scoped bookmark (Tauri has no built-in support; needs native code via `objc2` or a plugin).
+- Other sandboxed apps' data under `~/Library/Containers` and `~/Library/Group Containers` is likely unreachable even with that grant. CapCut and Safari may live there.
+- System temp folders (`/private/var/folders/...`) belong to other apps and are likely unreachable. The sandboxed app's own `$TMPDIR` points into its container.
+- Moving to Trash must work through `NSFileManager trashItem` on granted paths.
+- Apple review: describe the app as "review and remove app caches you choose", never "speed up your Mac".
+
+Gate after phase 0: the macOS rule set contains only paths the sandboxed build can actually read and trash. Rules the sandbox cannot reach are dropped on macOS (they may still exist on Windows). There is no direct-download fallback. If too few valuable rules remain, revisit the macOS scope with the owner before phase 1.
+
+Windows: Microsoft Store MSIX with `runFullTrust`. Phase 0 for Windows checks that deleting files in other apps' `%LOCALAPPDATA%` is not redirected by MSIX file system virtualization, and how to produce an MSIX from the Tauri build.
+
+## Safety model (core engine)
+
+- A rule = id, app, OS, path patterns under an allowed root, minimum file age, "app must not be running" process names, safety tier (safe / review), explanation text (vi, en).
+- Allowed roots only: on macOS `~/Library/Caches` and `~/Library/Logs` (sandbox temp is the app's own container); on Windows per-user AppData caches and logs plus `%TEMP%`. Hard deny list: Documents, Desktop, Downloads, Pictures/Photos, Movies, Music, iCloud Drive, keychains, browser profiles except cache folders, any app data that is not cache.
+- Canonicalize every path, never follow symlinks or junctions, refuse anything that resolves outside its rule root.
+- Skip files modified in the last 24 hours and rules whose app is running.
+- Scan is a dry run; cleaning only acts on the reviewed list, re-checked right before removal.
+- Every run is logged (what, size, where it went) and shown in History.
+
+## Phases and sessions
+
+| # | Work | Model, effort | Output |
+|---|---|---|---|
+| 0 | macOS sandbox spike: minimal sandboxed Tauri app, `~/Library` bookmark grant, list which candidate rule paths are readable and trashable, trash via NSFileManager. Research and verify cache paths for the first rule set (macOS). | Opus, high | Done: feasibility report; macOS v1 = generic `~/Library/Caches` and `~/Library/Logs`. |
+| 1 | Core: project scaffold, rule schema and loader, parallel scanner, safety guards, trash and history, Tauri commands with typed TS bindings, unit and safety tests (symlink escape, deny list, running app, age), first macOS rule set. | Fable, high (deletes user files; the engine design sets the safety of everything after it) | Working engine behind a minimal UI. Codex adversarial review focused on wrong-file deletion. |
+| 2 | UI: the four mockup screens (scan results by tier, review and confirm, history, settings), onboarding with the folder grant, i18n vi/en, empty and error states. | Opus, medium | Shippable macOS UI. |
+| 3 | Mac App Store release: entitlements, signing, App Store Connect listing, screenshots, review notes. | Opus, medium | v1.0 on the Mac App Store. |
+| 4 | Windows: generic locations (`%TEMP%`, per-user crash dumps and caches, thumbnail cache; admin-only locations out of v1), verified under MSIX with `runFullTrust`; Microsoft Store listing. | Opus, high | v1.0 on the Microsoft Store. |
+| 5 | v1.1 Duplicate finder: user-chosen folders, size then BLAKE3 hash, keep rule (oldest, newest, preferred folder), always keep one copy, skip iCloud and Photos library. | Opus, high | v1.1 on both stores. |
+
+Later candidates, only if users ask: large-file explorer. Docker and developer-cache cleanup is out of scope: the sandbox blocks running the `docker` CLI on macOS, and deleting Docker files directly corrupts Docker.
+
+## Open items to verify (not facts yet)
+
+- Generic Windows locations reachable from an MSIX `runFullTrust` app (phase 4 spike).
+- Which apps keep non-regenerable data in `~/Library/Caches` (seed the deny list before phase 1 ships).
+- Whether Microsoft Store individual developer registration is still free.
