@@ -1,0 +1,59 @@
+# CleanTale cleaning rules. Shipped inside the app build; never downloaded.
+#
+# root      where the rule looks; resolved by the app, never a free path:
+#           "user-caches" = ~/Library/Caches, "user-logs" = ~/Library/Logs (real home, not the sandbox container)
+# grouping  "per-child": one group per sub-folder of the root (one per app)
+#           "whole":     the whole root is one group
+# min_age_hours        files modified more recently are kept
+# review_above_bytes   groups larger than this start unselected (often downloaded assets such as models)
+# deny      sub-folders of the root that are never touched. Case-insensitive.
+#           "name" exact, "prefix*", "*suffix", "*part*".
+
+[[rules]]
+id = "mac.user-caches"
+platform = "macos"
+root = "user-caches"
+grouping = "per-child"
+min_age_hours = 24
+tier = "safe"
+review_above_bytes = 1073741824
+title = { en = "App caches", vi = "Bộ nhớ đệm của app" }
+why = { en = "Apps store temporary copies here and recreate them when needed.", vi = "App lưu bản tạm ở đây và tự tạo lại khi cần." }
+deny = [
+  # Apple system caches: macOS manages these itself.
+  "com.apple.*",
+  "Animoji",
+  "AudioUnitCache",
+  "AvatarKit",
+  "CloudKit",
+  "FamilyCircle",
+  "familycircled",
+  "GameKit",
+  "GeoServices",
+  "PassKit",
+  "TemporaryItems",
+  "askpermissiond",
+  "SOTAAudioEnhancement",
+  # App updaters stage updates here; removing them mid-update breaks the update.
+  "*ShipIt",
+  "*updater*",
+  "Sparkle*",
+  "*sparkle*",
+  # Anything that names secrets or credentials is never treated as cache.
+  "*secret*",
+  "*credential*",
+  "*keychain*",
+  "*token*",
+  "*password*",
+]
+
+[[rules]]
+id = "mac.user-logs"
+platform = "macos"
+root = "user-logs"
+grouping = "whole"
+min_age_hours = 168
+tier = "safe"
+title = { en = "App logs and crash reports", vi = "Nhật ký và báo cáo lỗi của app" }
+why = { en = "Logs older than 7 days are only useful for troubleshooting old problems.", vi = "Nhật ký cũ hơn 7 ngày chỉ dùng để tra lỗi cũ." }
+deny = []
