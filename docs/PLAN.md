@@ -1,6 +1,6 @@
 # CleanTale — product and delivery plan
 
-Status: draft after the first interview (2026-11-30). Free app, closed source (private repository).
+Status: draft after the first interview (2026-11-30). Free app, open source under the MIT license.
 
 ## Decisions
 
@@ -15,8 +15,8 @@ Status: draft after the first interview (2026-11-30). Free app, closed source (p
 | Delete | Move to Trash / Recycle Bin by default. Permanent delete only when chosen per run. |
 | Rules | Generic locations only (per-user caches, logs, temp where reachable), no app-specific rules. TOML catalog (`crates/cleantale-core/rules.toml`) for locations and the deny list, maintained by us; compiled into the app build (no remote rule download). |
 | Bundle id | `com.cleantale.desktop` (permanent once the App Store Connect record exists; `.app` suffix avoided because Tauri warns it clashes with the bundle extension). |
-| Telemetry | None. Feedback through a support email and the public support page the stores require. |
-| Source | Private repository; no open-source license is published. In-app and store text never claims the app is open source. |
+| Telemetry | None. Feedback through GitHub Issues; the stores also need a support page and privacy policy URL. |
+| Source | Open source, MIT license (`LICENSE`). The repository goes public once the owner confirms. |
 | Background cleaning | Not in v1. Reminders only. |
 | Languages | Vietnamese and English. |
 | Minimum OS | macOS 13+, Windows 10 22H2+. |
@@ -28,12 +28,12 @@ Status: draft after the first interview (2026-11-30). Free app, closed source (p
 Competitors are free and built in: macOS Storage settings, Windows Storage Sense, plus CCleaner and BleachBit.
 CleanTale wins on two things:
 
-1. **Trust**: every rule says what it deletes and why it is safe; preview before cleaning; Trash by default; a history of every run; no data collection.
+1. **Trust**: every rule says what it deletes and why it is safe; preview before cleaning; Trash by default; a history of every run; no data collection; open source.
 2. **Clarity**: built-in tools hide per-app caches; CleanTale shows each app's cache with its name, icon and size, so people see where space went and choose. Rules are generic (OS cache and log locations), not tied to named third-party apps, which keeps Apple review risk low. Store metadata never names other apps.
 
 Out of scope for good: RAM cleaning, registry cleaning, "speed up" claims. They do nothing useful, can break Windows, and get apps rejected by Apple.
 
-BleachBit is GPL: do not copy its CleanerML rules into this closed-source app. Write rules from our own research.
+BleachBit is GPL: do not copy its CleanerML rules into this MIT project. Write rules from our own research.
 
 ## Main risk: the Mac App Store sandbox
 
@@ -68,18 +68,24 @@ Windows: Microsoft Store MSIX with `runFullTrust`. Phase 0 for Windows checks th
 |---|---|---|---|
 | 0 | macOS sandbox spike: minimal sandboxed Tauri app, `~/Library` bookmark grant, list which candidate rule paths are readable and trashable, trash via NSFileManager. Research and verify cache paths for the first rule set (macOS). | Opus, high | Done: feasibility report; macOS v1 = generic `~/Library/Caches` and `~/Library/Logs`. |
 | 1 | Core: project scaffold, rule schema and loader, parallel scanner, safety guards, trash and history, Tauri commands with typed TS bindings, unit and safety tests (symlink escape, deny list, running app, age), first macOS rule set. | Fable, high (deletes user files; the engine design sets the safety of everything after it). Ran on Opus because the session was not switched. | Done: engine, 18 safety tests, minimal UI. Codex adversarial review focused on wrong-file deletion. |
-| 2 | UI: the four mockup screens (scan results by tier, review and confirm, history, settings), onboarding with the folder grant, i18n vi/en, empty and error states. | Opus, medium | Shippable macOS UI. |
+| 2 | Done. UI: the four mockup screens (scan results by tier, review and confirm, history, settings), onboarding with the folder grant, i18n vi/en, empty and error states. | Opus, medium | Shippable macOS UI. |
 | 3 | Mac App Store release: entitlements, signing, App Store Connect listing, screenshots, review notes. | Opus, medium | v1.0 on the Mac App Store. |
 | 4 | Windows: generic locations (`%TEMP%`, per-user crash dumps and caches, thumbnail cache; admin-only locations out of v1), verified under MSIX with `runFullTrust`; Microsoft Store listing. | Opus, high | v1.0 on the Microsoft Store. |
 | 5 | v1.1 Duplicate finder: user-chosen folders, size then BLAKE3 hash, keep rule (oldest, newest, preferred folder), always keep one copy, skip iCloud and Photos library. | Opus, high | v1.1 on both stores. |
 
 Later candidates, only if users ask: large-file explorer. Docker and developer-cache cleanup is out of scope: the sandbox blocks running the `docker` CLI on macOS, and deleting Docker files directly corrupts Docker.
 
+## Verified in phase 2 (sandboxed, ad-hoc signed build)
+
+- Onboarding grant through the open panel, bookmark restored after relaunch.
+- Scan of the real `~/Library/Caches` (about 20 GB, 101 groups) and app display names from bundle ids.
+- Trashing whole old folders from a disposable test cache folder; the recent file stayed; history written in the container.
+- A sandboxed WKWebView needs `com.apple.security.network.client`, or the window stays empty (`src-tauri/Entitlements.plist`).
+
 ## Open items to verify (not facts yet)
 
 - Where the public support page and privacy policy live (both stores require URLs).
 
 - Generic Windows locations reachable from an MSIX `runFullTrust` app (phase 4 spike).
-- Trashing whole folders and large trees through `NSFileManager trashItem` inside a granted path (the spike proved single empty files only). Check in phase 2/3 on a sandboxed build.
 - Extend the deny list as real apps that keep non-regenerable data in `~/Library/Caches` are found (seeded in phase 1: Apple system caches, updater staging, names with secret/credential/token/password/keychain).
 - Whether Microsoft Store individual developer registration is still free.

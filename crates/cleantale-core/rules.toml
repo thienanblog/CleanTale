@@ -39,6 +39,9 @@ deny = [
   "*updater*",
   "Sparkle*",
   "*sparkle*",
+  # Hidden folders and anything that looks like a backup are kept: people park real data here.
+  ".*",
+  "*backup*",
   # Anything that names secrets or credentials is never treated as cache.
   "*secret*",
   "*credential*",

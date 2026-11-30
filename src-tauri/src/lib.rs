@@ -1,6 +1,10 @@
 //! Tauri shell around `cleantale-core`. The webview only ever sends group ids; every path comes
 //! from the built-in rule catalog and the resolved roots on this side.
 
+#[cfg(target_os = "macos")]
+mod macos;
+
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,12 +15,14 @@ use cleantale_core::history::{self, HistoryEntry};
 use cleantale_core::remover::SystemRemover;
 use cleantale_core::roots::Roots;
 use cleantale_core::scan::{self, RunningApps, ScanReport};
-use tauri::{Manager, State};
+use serde::Serialize;
+use tauri::{AppHandle, Manager, State};
 
 struct AppState {
     catalog: Catalog,
     /// The last scan. `clean` only accepts groups from it.
     last_scan: Mutex<Option<ScanReport>>,
+    data_dir: PathBuf,
     history_file: PathBuf,
 }
 
@@ -24,23 +30,85 @@ fn platform() -> Result<Platform, String> {
     Platform::current().ok_or_else(|| "This platform is not supported".to_string())
 }
 
-/// Names that identify running apps (macOS). Cache folders named after one are skipped so we
-/// never pull files from under a running app.
-#[cfg(target_os = "macos")]
+/// Names that identify running apps. Cache folders named after one are skipped so we never pull
+/// files from under a running app.
 fn running_apps() -> RunningApps {
-    use objc2_app_kit::NSWorkspace;
-    let mut set = RunningApps::new();
-    for app in NSWorkspace::sharedWorkspace().runningApplications().iter() {
-        let id = app.bundleIdentifier().map(|s| s.to_string());
-        let name = app.localizedName().map(|s| s.to_string());
-        scan::add_running_app(&mut set, id.as_deref(), name.as_deref());
-    }
-    set
+    #[cfg(target_os = "macos")]
+    return macos::running_apps();
+    #[cfg(not(target_os = "macos"))]
+    RunningApps::new()
 }
 
-#[cfg(not(target_os = "macos"))]
-fn running_apps() -> RunningApps {
-    RunningApps::new()
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccessStatus {
+    /// The app runs in App Sandbox (store build) and needs a folder grant.
+    sandboxed: bool,
+    /// The cache folders can be read now.
+    ready: bool,
+}
+
+#[tauri::command]
+fn access_status() -> AccessStatus {
+    #[cfg(target_os = "macos")]
+    return AccessStatus { sandboxed: macos::sandboxed(), ready: macos::library_readable() };
+    #[cfg(not(target_os = "macos"))]
+    AccessStatus { sandboxed: false, ready: true }
+}
+
+/// Shows the folder picker so the user can grant ~/Library. Returns "granted", "cancelled" or
+/// "wrongFolder". The panel texts come from the UI so they follow the chosen language.
+#[tauri::command]
+async fn request_access(app: AppHandle, state: State<'_, AppState>, message: String, prompt: String) -> Result<String, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, state, message, prompt);
+        return Ok("granted".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let data_dir = state.data_dir.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let result = match objc2::MainThreadMarker::new() {
+                Some(mtm) => macos::request_access(mtm, &data_dir, &message, &prompt),
+                None => Err("not on the main thread".to_string()),
+            };
+            let _ = tx.send(result);
+        })
+        .map_err(|e| e.to_string())?;
+        let outcome = tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())??;
+        serde_json::to_value(outcome)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .ok_or_else(|| "bad outcome".to_string())
+    }
+}
+
+/// Display names of installed apps, keyed by cache folder name (bundle id).
+#[tauri::command]
+async fn app_names(app: AppHandle, names: Vec<String>) -> Result<HashMap<String, String>, String> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, names);
+        return Ok(HashMap::new());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // AppKit lookups run on the main thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let _ = tx.send(macos::app_names(&names));
+        })
+        .map_err(|e| e.to_string())?;
+        tauri::async_runtime::spawn_blocking(move || rx.recv())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]
@@ -110,11 +178,18 @@ fn history(state: State<'_, AppState>) -> Result<Vec<HistoryEntry>, String> {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            let history_file = app.path().app_data_dir()?.join("history.jsonl");
-            app.manage(AppState { catalog: Catalog::builtin(), last_scan: Mutex::new(None), history_file });
+            let data_dir = app.path().app_data_dir()?;
+            #[cfg(target_os = "macos")]
+            macos::restore_access(&data_dir);
+            app.manage(AppState {
+                catalog: Catalog::builtin(),
+                last_scan: Mutex::new(None),
+                history_file: data_dir.join("history.jsonl"),
+                data_dir,
+            });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![scan, clean, rules, history])
+        .invoke_handler(tauri::generate_handler![access_status, request_access, app_names, scan, clean, rules, history])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
