@@ -4,12 +4,16 @@
 //! picks group ids; [`clean::clean`] checks those ids again and removes a freshly planned set of
 //! old entries, by default to the Trash.
 
+pub mod breakdown;
 pub mod catalog;
 pub mod clean;
+pub mod disk;
 pub mod history;
 pub mod remover;
 pub mod roots;
 pub mod scan;
+pub mod session;
+pub mod summary;
 pub mod walk;
 
 #[derive(Debug, thiserror::Error)]
@@ -18,6 +22,8 @@ pub enum Error {
     Catalog(String),
     #[error("history: {0}")]
     History(String),
+    #[error("saved scan: {0}")]
+    Summary(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

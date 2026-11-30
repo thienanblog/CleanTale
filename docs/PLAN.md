@@ -25,6 +25,11 @@ Status: draft after the first interview (2026-11-30). Free app, open source unde
 | Logo | Leaf with a sparkle on a teal-green rounded tile, generated with Codex image generation; all icon sizes come from `src-tauri/icons/` via `pnpm tauri icon`. |
 | Settings | Tabs: General (language, appearance light/dark/system), Access, Rules, About. On macOS also "Settings…" (⌘,) in the app menu. Stored locally only. |
 | Window title | The app name appears once. macOS: overlay title bar without title text (traffic lights over the sidebar), logo and name in the sidebar. Windows: native title bar with the name (taskbar, Alt+Tab, Snap), logo only in the sidebar. |
+| Scan modes | Quick (rules marked `quick` in `rules.toml`: app caches), full (every rule), or locations the user picks. The webview names locations by rule id only. |
+| Scan progress and cancel | The scan emits `scan-progress` (groups done/total, current group, bytes found, a scan generation) and can be cancelled. Starting a scan drops the previous in-memory report; a cancelled scan keeps no report, so nothing can be cleaned until a scan finishes. One scan at a time. |
+| Saved last scan | A summary of the last completed scan (time, mode, totals, per-group name, bytes, files, tier; no paths) is saved as `last-scan.json` in the app data folder and shown at launch. Display only: it is a separate type that cannot become a scan report, and `clean` only accepts the in-memory report of a fresh scan. It is not rewritten after a clean, so the UI labels it with its time. |
+| Group breakdown | Read-only list of a group's largest direct sub-folders and files from the current scan (names only, cleanable bytes, files, newest change). The group folder is checked again like `clean` does; links and other volumes are counted, never entered. |
+| Disk space | Total and available bytes of the volume holding the home folder, for the sidebar meter. "Available" excludes purgeable space on macOS, so it can be lower than Finder's figure. |
 | Local install | After every task `scripts/install-local.sh` installs a sandboxed, ad-hoc signed release build into `~/Applications`. Developer-identity signing and notarization only for store releases. |
 
 ## Positioning
@@ -88,6 +93,9 @@ Later candidates, only if users ask: large-file explorer. Docker and developer-c
 - A sandboxed WKWebView needs `com.apple.security.network.client`, or the window stays empty (`src-tauri/Entitlements.plist`).
 
 ## Open items to verify (not facts yet)
+
+- Disk space on Windows (`GetDiskFreeSpaceExW`) comes with phase 4; the command returns an error there until then.
+- Check in the sandboxed build that `disk_space` reads the volume through the granted cache folder (it falls back to the home and the app data folder).
 
 - Where the public support page and privacy policy live (both stores require URLs).
 

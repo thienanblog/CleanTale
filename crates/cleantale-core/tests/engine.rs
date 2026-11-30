@@ -9,7 +9,10 @@ use cleantale_core::catalog::{Catalog, Platform, RootKind, Tier};
 use cleantale_core::clean::{self, Mode, Remover};
 use cleantale_core::remover::SystemRemover;
 use cleantale_core::roots::Roots;
-use cleantale_core::scan::{self, RunningApps, ScanReport};
+use cleantale_core::breakdown;
+use cleantale_core::scan::{self, Cancelled, Group, Options, Progress, RunningApps, ScanMode, ScanReport, Scope};
+use cleantale_core::session::ScanSession;
+use cleantale_core::summary::{self, ScanSummary};
 
 const CATALOG: &str = r#"
 [[rules]]
@@ -20,6 +23,7 @@ grouping = "per-child"
 min_age_hours = 24
 tier = "safe"
 review_above_bytes = 1000000
+quick = true
 title = { en = "c", vi = "c" }
 why = { en = "c", vi = "c" }
 deny = ["com.apple.*", "*secret*"]
@@ -442,4 +446,249 @@ fn running_apps_are_checked_again_for_every_group() {
     assert_eq!(out.cleaned_groups, vec!["t.caches:a.first".to_string()]);
     assert_eq!(out.rejected.len(), 1);
     assert!(f.caches.join("b.second/old.bin").exists());
+}
+
+// ---- Scan scopes, progress, cancel, saved summary and breakdown ----
+
+impl Fixture {
+    fn scan_scope(&self, scope: &Scope, options: &Options) -> Result<ScanReport, Cancelled> {
+        let rules = scope.rules(&self.catalog, P).unwrap();
+        scan::scan_rules(&rules, &self.roots, &none(), SystemTime::now(), options)
+    }
+
+    fn breakdown(&self, report: &ScanReport, id: &str, limit: usize) -> Result<breakdown::Breakdown, String> {
+        breakdown::group_breakdown(&breakdown::Request {
+            catalog: &self.catalog,
+            platform: P,
+            roots: &self.roots,
+            last_scan: report,
+            group_id: id,
+            limit,
+            now: SystemTime::now(),
+        })
+    }
+
+    /// Two cache groups and old logs, all old enough to clean.
+    fn populate(&self) {
+        write(&self.caches.join("com.example.one/a.bin"), 5000);
+        write(&self.caches.join("com.example.two/b.bin"), 3000);
+        write(&self.logs.join("old.log"), 2000);
+        age_tree(&self.caches, 48);
+        age_tree(&self.logs, 48);
+    }
+}
+
+fn custom(ids: &[&str]) -> Scope {
+    Scope { mode: ScanMode::Custom, rule_ids: ids.iter().map(|s| s.to_string()).collect() }
+}
+
+#[test]
+fn scopes_pick_rules_by_id_only() {
+    let f = Fixture::new();
+    let ids = |scope: &Scope| scope.rules(&f.catalog, P).map(|r| r.iter().map(|r| r.id.clone()).collect::<Vec<_>>());
+    assert_eq!(ids(&Scope::full()).unwrap(), vec!["t.caches", "t.logs"]);
+    assert_eq!(ids(&Scope { mode: ScanMode::Quick, rule_ids: vec!["t.logs".into()] }).unwrap(), vec!["t.caches"], "quick ignores ids");
+    assert_eq!(ids(&custom(&["t.logs"])).unwrap(), vec!["t.logs"]);
+    assert!(ids(&custom(&[])).is_err(), "custom needs a pick");
+    assert!(ids(&custom(&["t.logs", "../etc"])).is_err(), "unknown id");
+    assert!(ids(&custom(&[f.caches.to_str().unwrap()])).is_err(), "a path is not an id");
+    let windows = Catalog::parse(&CATALOG.replace("id = \"t.logs\"\nplatform = \"macos\"", "id = \"t.logs\"\nplatform = \"windows\"")).unwrap();
+    assert!(Scope { mode: ScanMode::Custom, rule_ids: vec!["t.logs".into()] }.rules(&windows, P).is_err(), "other platform");
+
+    f.populate();
+    let quick = f.scan_scope(&Scope { mode: ScanMode::Quick, rule_ids: vec![] }, &Options::default()).unwrap();
+    assert!(quick.groups.iter().all(|g| g.rule_id == "t.caches") && quick.groups.len() == 2);
+    let logs = f.scan_scope(&custom(&["t.logs"]), &Options::default()).unwrap();
+    assert_eq!(logs.groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), vec!["t.logs"]);
+
+    // A quick scan's report cannot clean a location it did not cover.
+    let rec = Recorder::default();
+    let out = f.clean(&quick, &["t.logs"], &rec, &none());
+    assert_eq!(out.rejected.len(), 1);
+    assert!(f.logs.join("old.log").exists());
+}
+
+#[test]
+fn locations_report_availability() {
+    let f = Fixture::new();
+    let mut roots = Roots::default();
+    assert!(roots.insert(RootKind::UserCaches, &f.caches));
+    let locations = scan::locations(&f.catalog, P, &roots);
+    let state: Vec<(&str, bool, bool)> = locations.iter().map(|l| (l.id.as_str(), l.quick, l.available)).collect();
+    assert_eq!(state, vec![("t.caches", true, true), ("t.logs", false, false)]);
+    let json = serde_json::to_string(&locations).unwrap();
+    assert!(!json.contains(f.base.to_str().unwrap()), "locations carry no paths");
+}
+
+#[test]
+fn progress_counts_every_group_and_ends_at_the_total() {
+    let f = Fixture::new();
+    f.populate();
+    write(&f.caches.join("empty-ish/fresh.bin"), 10); // measured but not cleanable
+    let seen = Mutex::new(Vec::<Progress>::new());
+    let progress = |p: &Progress| seen.lock().unwrap().push(p.clone());
+    let report = f.scan_scope(&Scope::full(), &Options { cancel: None, progress: Some(&progress) }).unwrap();
+    let seen = seen.into_inner().unwrap();
+    assert_eq!(seen.len(), 4);
+    assert!(seen.iter().all(|p| p.total == 4));
+    assert_eq!(seen.iter().map(|p| p.done).max(), Some(4));
+    assert_eq!(seen.iter().map(|p| p.bytes_found).max(), Some(report.total_bytes));
+    assert_eq!(report.groups.len(), 3);
+}
+
+#[test]
+fn a_cancelled_scan_returns_no_report() {
+    let f = Fixture::new();
+    f.populate();
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    assert_eq!(f.scan_scope(&Scope::full(), &Options { cancel: Some(&cancel), progress: None }).unwrap_err(), Cancelled);
+
+    // Cancelled from inside the scan, after the first group was measured.
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let progress = |_: &Progress| cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(f.scan_scope(&Scope::full(), &Options { cancel: Some(&cancel), progress: Some(&progress) }).unwrap_err(), Cancelled);
+}
+
+#[test]
+fn a_cancelled_scan_in_a_session_leaves_nothing_to_clean() {
+    let f = Fixture::new();
+    f.populate();
+    let session = ScanSession::default();
+    let first = session.begin().unwrap();
+    let flag = first.cancel_flag();
+    let done = f.scan_scope(&Scope::full(), &Options { cancel: Some(&flag), progress: None });
+    session.finish(first, done).unwrap();
+
+    // A second scan is cancelled; the first report must not survive it.
+    let second = session.begin().unwrap();
+    let flag = second.cancel_flag();
+    session.cancel();
+    let result = f.scan_scope(&Scope::full(), &Options { cancel: Some(&flag), progress: None });
+    assert!(session.finish(second, result).is_err());
+    let report = session.take_for_clean().unwrap_or_default();
+    let rec = Recorder::default();
+    let out = f.clean(&report, &["t.caches:com.example.one", "t.logs"], &rec, &none());
+    assert_eq!(out.rejected.len(), 2, "{out:?}");
+    assert!(rec.removed.lock().unwrap().is_empty());
+    assert!(f.caches.join("com.example.one/a.bin").exists());
+}
+
+#[test]
+fn a_saved_summary_cannot_feed_clean() {
+    let f = Fixture::new();
+    f.populate();
+    let report = f.scan(&none());
+    let file = f.base.join("data/last-scan.json");
+    summary::save(&file, &ScanSummary::from_report(&report, ScanMode::Full, vec!["t.caches".into(), "t.logs".into()], 1)).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains(f.base.to_str().unwrap()), "the summary holds no paths");
+    let saved = summary::load(&file).unwrap();
+    assert_eq!(saved.group_count, 3);
+    let ids: Vec<&str> = saved.groups.iter().map(|g| g.id.as_str()).collect();
+
+    // After a relaunch there is no in-memory scan: every saved id is refused.
+    let rec = Recorder::default();
+    let out = f.clean(&ScanReport::default(), &ids, &rec, &none());
+    assert_eq!(out.rejected.len(), 3, "{out:?}");
+    assert!(out.rejected.iter().all(|r| r.reason == "not in the last scan"));
+
+    // Even a report rebuilt by hand from the saved data has no folder identities and is refused.
+    let rebuilt = ScanReport {
+        groups: saved
+            .groups
+            .iter()
+            .map(|g| Group {
+                id: g.id.clone(),
+                rule_id: g.rule_id.clone(),
+                child: g.child.clone(),
+                path: match &g.child {
+                    Some(c) => f.caches.join(c),
+                    None => f.logs.clone(),
+                },
+                tier: g.tier,
+                preselected: true,
+                owner_running: false,
+                bytes: g.bytes,
+                files: g.files,
+                items: 1,
+                kept_recent: 0,
+                skipped_links: 0,
+                errors: 0,
+                newest_modified: g.newest_modified,
+                dir_identity: None,
+            })
+            .collect(),
+        ..ScanReport::default()
+    };
+    let out = f.clean(&rebuilt, &ids, &rec, &none());
+    assert_eq!(out.rejected.len(), 3, "{out:?}");
+    assert!(out.rejected.iter().all(|r| r.reason == "scan has no folder identity"), "{out:?}");
+    assert!(rec.removed.lock().unwrap().is_empty());
+    assert!(f.caches.join("com.example.one/a.bin").exists() && f.logs.join("old.log").exists());
+}
+
+#[test]
+fn a_stale_report_is_refused_after_its_folder_was_replaced() {
+    let f = Fixture::new();
+    f.populate();
+    let stale = f.scan(&none());
+    // Between the scan and the clean, the folder is deleted and a new one with the same name appears.
+    std::fs::remove_dir_all(f.caches.join("com.example.one")).unwrap();
+    write(&f.caches.join("com.example.one/new.bin"), 100);
+    age_tree(&f.caches.join("com.example.one"), 48);
+    let rec = Recorder::default();
+    let out = f.clean(&stale, &["t.caches:com.example.one"], &rec, &none());
+    assert_eq!(out.rejected.len(), 1);
+    assert!(f.caches.join("com.example.one/new.bin").exists());
+}
+
+#[test]
+fn breakdown_lists_top_entries_without_following_links() {
+    let f = Fixture::new();
+    let app = f.caches.join("com.example.app");
+    write(&app.join("big/a.bin"), 40_000);
+    write(&app.join("big/fresh.bin"), 10);
+    write(&app.join("mid.bin"), 20_000);
+    write(&app.join("small/b.bin"), 5_000);
+    write(&app.join("tiny.bin"), 1_000);
+    write(&f.outside.join("secret.bin"), 90_000);
+    age_tree(&app, 48);
+    std::fs::write(app.join("big/fresh.bin"), b"now").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&f.outside, app.join("link")).unwrap();
+
+    let report = f.scan(&none());
+    let id = "t.caches:com.example.app";
+    let out = f.breakdown(&report, id, 2).unwrap();
+    let names: Vec<&str> = out.entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, vec!["big", "mid.bin"]);
+    assert!(out.entries[0].is_dir && out.entries[0].kept_recent == 1 && out.entries[0].files == 1);
+    assert!(out.entries[0].newest_modified.is_some());
+    assert_eq!(out.rest.count, 2);
+    let group = report.group(id).unwrap();
+    assert_eq!(out.entries.iter().map(|e| e.bytes).sum::<u64>() + out.rest.bytes, group.bytes, "adds up to the group");
+    #[cfg(unix)]
+    assert_eq!(out.skipped, 1, "the symlink is counted, not followed");
+    let json = serde_json::to_string(&out).unwrap();
+    assert!(!json.contains(f.base.to_str().unwrap()), "names only, no paths");
+
+    // Unknown ids, ids outside the scan, and a replaced folder are refused.
+    assert!(f.breakdown(&report, "t.caches:../Documents", 10).is_err());
+    assert!(f.breakdown(&ScanReport::default(), id, 10).is_err());
+    std::fs::remove_dir_all(&app).unwrap();
+    std::fs::create_dir(&app).unwrap();
+    assert!(f.breakdown(&report, id, 10).is_err());
+}
+
+#[test]
+fn breakdown_is_read_only() {
+    let f = Fixture::new();
+    f.populate();
+    let report = f.scan(&none());
+    let before = f.scan(&none()).total_bytes;
+    for g in &report.groups {
+        f.breakdown(&report, &g.id, 0).unwrap();
+    }
+    assert_eq!(f.scan(&none()).total_bytes, before);
+    assert!(f.caches.join("com.example.one/a.bin").exists());
 }

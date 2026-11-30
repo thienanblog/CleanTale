@@ -7,24 +7,37 @@ mod macos;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cleantale_core::catalog::{Catalog, Platform, Rule};
+use cleantale_core::breakdown::{self, Breakdown};
+use cleantale_core::catalog::{Catalog, Platform, RootKind, Rule};
 use cleantale_core::clean::{self, CleanReport, Mode};
+use cleantale_core::disk::{self, DiskSpace};
 use cleantale_core::history::{self, HistoryEntry};
 use cleantale_core::remover::SystemRemover;
-use cleantale_core::roots::Roots;
-use cleantale_core::scan::{self, RunningApps, ScanReport};
+use cleantale_core::roots::{real_home_dir, Roots};
+use cleantale_core::scan::{self, Location, Options, Progress, RunningApps, ScanMode, ScanReport, Scope};
+use cleantale_core::session::ScanSession;
+use cleantale_core::summary::{self, ScanSummary};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
     catalog: Catalog,
-    /// The last scan. `clean` only accepts groups from it.
-    last_scan: Mutex<Option<ScanReport>>,
+    /// The in-memory scan. `clean` only accepts groups from a scan that finished here; the saved
+    /// summary on disk is display-only and never loaded into it.
+    session: ScanSession,
     data_dir: PathBuf,
     history_file: PathBuf,
+    summary_file: PathBuf,
 }
+
+/// Rejection message of a cancelled scan; `src/lib/api.ts` matches it.
+const SCAN_CANCELLED: &str = "scan-cancelled";
+const SCAN_BUSY: &str = "scan-busy";
+const PROGRESS_EVENT: &str = "scan-progress";
+/// At most this many progress events per second reach the webview (plus the last one).
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
 
 fn platform() -> Result<Platform, String> {
     Platform::current().ok_or_else(|| "This platform is not supported".to_string())
@@ -111,17 +124,113 @@ async fn app_names(app: AppHandle, names: Vec<String>) -> Result<HashMap<String,
     }
 }
 
+/// The scannable locations (rules) of this platform, for the location picker.
 #[tauri::command]
-async fn scan(state: State<'_, AppState>) -> Result<ScanReport, String> {
+fn locations(state: State<'_, AppState>) -> Result<Vec<Location>, String> {
+    Ok(scan::locations(&state.catalog, platform()?, &Roots::system()))
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProgressEvent {
+    /// Which scan this belongs to; events of an older scan can be dropped.
+    generation: u64,
+    #[serde(flatten)]
+    progress: Progress,
+}
+
+/// Scans the chosen locations (all when `mode` is missing). Emits `scan-progress` events while it
+/// runs. Rejects with "scan-cancelled" after `cancel_scan` and with "scan-busy" when a scan is
+/// already running. Starting a scan drops the previous one, so nothing can be cleaned until this
+/// scan finishes.
+#[tauri::command]
+async fn scan(app: AppHandle, state: State<'_, AppState>, mode: Option<ScanMode>, locations: Option<Vec<String>>) -> Result<ScanReport, String> {
     let platform = platform()?;
+    let mode = mode.unwrap_or(ScanMode::Full);
+    let scope = Scope { mode, rule_ids: locations.unwrap_or_default() };
     let catalog = state.catalog.clone();
-    let report = tauri::async_runtime::spawn_blocking(move || {
-        scan::scan(&catalog, platform, &Roots::system(), &running_apps(), SystemTime::now())
+    // Validate before dropping the current scan, so a bad request changes nothing.
+    let rule_ids: Vec<String> = scope.rules(&catalog, platform)?.iter().map(|r| r.id.clone()).collect();
+    let ticket = state.session.begin().map_err(|_| SCAN_BUSY.to_string())?;
+    let generation = ticket.generation();
+    let cancel = ticket.cancel_flag();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let rules = scope.rules(&catalog, platform).unwrap_or_default();
+        let last_emit = Mutex::new(None::<Instant>);
+        let progress = |p: &Progress| {
+            let mut last = last_emit.lock().unwrap_or_else(|e| e.into_inner());
+            if p.done < p.total && last.is_some_and(|t| t.elapsed() < PROGRESS_INTERVAL) {
+                return;
+            }
+            *last = Some(Instant::now());
+            let _ = app.emit(PROGRESS_EVENT, ProgressEvent { generation, progress: p.clone() });
+        };
+        let options = Options { cancel: Some(&cancel), progress: Some(&progress) };
+        scan::scan_rules(&rules, &Roots::system(), &running_apps(), SystemTime::now(), &options)
+    })
+    .await;
+    // Always end the session's scan, even if the worker failed, or every later scan would be busy.
+    let result = result.unwrap_or(Err(scan::Cancelled));
+    let report = state.session.finish(ticket, result).map_err(|_| SCAN_CANCELLED.to_string())?;
+    let saved = ScanSummary::from_report(&report, mode, rule_ids, now_secs());
+    if let Err(e) = summary::save(&state.summary_file, &saved) {
+        eprintln!("saved scan: {e}");
+    }
+    Ok(report)
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Stops the running scan. Returns false when none was running.
+#[tauri::command]
+fn cancel_scan(state: State<'_, AppState>) -> bool {
+    state.session.cancel()
+}
+
+/// The summary of the last completed scan, saved on disk, for display at launch. Display only:
+/// `clean` never accepts its group ids until a new scan finds them again.
+#[tauri::command]
+fn last_scan(state: State<'_, AppState>) -> Option<ScanSummary> {
+    summary::load(&state.summary_file)
+}
+
+/// The largest direct sub-folders and files of a group from the current scan. Read-only.
+#[tauri::command]
+async fn group_breakdown(state: State<'_, AppState>, group_id: String, limit: Option<u32>) -> Result<Breakdown, String> {
+    let platform = platform()?;
+    let report = state.session.with_report(ScanReport::clone).ok_or_else(|| "Scan again first".to_string())?;
+    let catalog = state.catalog.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        breakdown::group_breakdown(&breakdown::Request {
+            catalog: &catalog,
+            platform,
+            roots: &Roots::system(),
+            last_scan: &report,
+            group_id: &group_id,
+            limit: limit.map_or(breakdown::DEFAULT_LIMIT, |l| l as usize),
+            now: SystemTime::now(),
+        })
     })
     .await
-    .map_err(|e| e.to_string())?;
-    *state.last_scan.lock().map_err(|e| e.to_string())? = Some(report.clone());
-    Ok(report)
+    .map_err(|e| e.to_string())?
+}
+
+/// Size and free space of the volume that holds the user's home folder. Tries the granted cache
+/// folder first (always reachable in the sandbox), then the home folder, then the app's own data
+/// folder, which sits on the same volume.
+#[tauri::command]
+fn disk_space(state: State<'_, AppState>) -> Result<DiskSpace, String> {
+    let candidates = [Roots::system().get(RootKind::UserCaches).map(PathBuf::from), real_home_dir(), Some(state.data_dir.clone())];
+    let mut last_error = "no folder to measure".to_string();
+    for path in candidates.into_iter().flatten() {
+        match disk::space(&path) {
+            Ok(space) => return Ok(space),
+            Err(e) => last_error = e.to_string(),
+        }
+    }
+    Err(last_error)
 }
 
 /// Always moves to the Trash. The webview cannot ask for permanent deletion; if that is offered
@@ -129,13 +238,9 @@ async fn scan(state: State<'_, AppState>) -> Result<ScanReport, String> {
 #[tauri::command]
 async fn clean(state: State<'_, AppState>, group_ids: Vec<String>) -> Result<CleanReport, String> {
     let platform = platform()?;
-    // Take the scan out so a second clean needs a new scan.
-    let last_scan = state
-        .last_scan
-        .lock()
-        .map_err(|e| e.to_string())?
-        .take()
-        .ok_or_else(|| "Scan again before cleaning".to_string())?;
+    // Take the scan out so a second clean needs a new scan. None while a scan runs or after one
+    // was cancelled.
+    let last_scan = state.session.take_for_clean().ok_or_else(|| "Scan again before cleaning".to_string())?;
     let catalog = state.catalog.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
         clean::clean(&clean::Request {
@@ -152,7 +257,7 @@ async fn clean(state: State<'_, AppState>, group_ids: Vec<String>) -> Result<Cle
     })
     .await
     .map_err(|e| e.to_string())?;
-    let at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let at = now_secs();
     if report.removed_items > 0 || !report.failures.is_empty() {
         // Files are already gone; a history write error must not hide that from the user.
         if let Err(e) = history::append(&state.history_file, &HistoryEntry::from_report(&report, at)) {
@@ -206,13 +311,27 @@ pub fn run() {
             macos::restore_access(&data_dir);
             app.manage(AppState {
                 catalog: Catalog::builtin(),
-                last_scan: Mutex::new(None),
+                session: ScanSession::default(),
                 history_file: data_dir.join("history.jsonl"),
+                summary_file: data_dir.join("last-scan.json"),
                 data_dir,
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![access_status, request_access, app_names, scan, clean, rules, history])
+        .invoke_handler(tauri::generate_handler![
+            access_status,
+            request_access,
+            app_names,
+            locations,
+            scan,
+            cancel_scan,
+            last_scan,
+            group_breakdown,
+            disk_space,
+            clean,
+            rules,
+            history
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

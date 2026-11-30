@@ -6,6 +6,7 @@
 #           "whole":     the whole root is one group
 # min_age_hours        files modified more recently are kept
 # review_above_bytes   groups larger than this start unselected (often downloaded assets such as models)
+# quick     part of the quick scan ("app caches only"); a full scan covers every rule
 # deny      sub-folders of the root that are never touched. Case-insensitive.
 #           "name" exact, "prefix*", "*suffix", "*part*".
 
@@ -17,6 +18,7 @@ grouping = "per-child"
 min_age_hours = 24
 tier = "safe"
 review_above_bytes = 1073741824
+quick = true
 title = { en = "App caches", vi = "Bộ nhớ đệm của app" }
 why = { en = "Apps store temporary copies here and recreate them when needed.", vi = "App lưu bản tạm ở đây và tự tạo lại khi cần." }
 deny = [
