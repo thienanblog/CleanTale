@@ -62,8 +62,11 @@ React UI ──invoke(group ids only)──▶ Tauri commands (src-tauri/src/lib
 1. The webview sends group ids only. Paths always come from the catalog and the roots.
 2. The webview cannot request permanent deletion. `clean` always uses the Trash.
 3. Nothing outside a rule root is ever removed; the group folder and the root themselves are kept.
-4. Symlinks, mount points, special files, hidden folders and backup-like names are never touched.
-5. Files changed within the rule's age, and caches of running apps, are kept.
+4. Symlinks, mount points and special files are never touched anywhere. Cache folders directly under
+   `~/Library/Caches` that are hidden, backup-like, Apple's own, updater staging or named after
+   secrets are skipped by the deny list; inside an allowed group, every old regular file is eligible.
+5. Files changed within the rule's age are kept. A cache folder whose name matches a running app
+   (its bundle id, a segment of the bundle id, or its display name) is skipped.
 6. Anything that changed between planning and removal is refused, not removed.
 7. A group that was replaced or grew past what the user reviewed is refused until a new scan.
 
@@ -146,7 +149,8 @@ Also:
 - Test fixtures use invented names (`com.example.app`, `com.cleantale.fixture`), never names taken from
   a real cache folder.
 - Research reports describe findings generically; keep raw measurements local.
-- Before each commit the hook runs `scripts/check-privacy.sh` on staged changes. It blocks home paths,
+- Before each commit the hooks run `scripts/check-privacy.sh` on staged changes and on the commit
+  message. It blocks home paths,
   email addresses (except `noreply` and example domains), private keys and tokens, and images added
   outside `src-tauri/icons/`, `public/` and `docs/assets/`. Fix the content instead of bypassing the hook.
   If a match is a deliberate, harmless example, change it to a placeholder rather than adding an

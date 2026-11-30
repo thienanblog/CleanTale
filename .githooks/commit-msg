@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Privacy check of the commit message (see AGENTS.md).
+exec "$(git rev-parse --show-toplevel)/scripts/check-privacy.sh" --message "$1"

@@ -3,6 +3,7 @@
 #
 #   scripts/check-privacy.sh          check staged changes (used by .githooks/pre-commit)
 #   scripts/check-privacy.sh --all    check every tracked file
+#   scripts/check-privacy.sh --message FILE   check a commit message (used by .githooks/commit-msg)
 #
 # Exit code 1 lists each problem as file:line. Fix the content; do not bypass the hook.
 set -euo pipefail
@@ -40,6 +41,8 @@ report() {
 
 if [[ "$mode" == "--all" ]]; then
   files=$(git ls-files)
+elif [[ "$mode" == "--message" ]]; then
+  files=""
 else
   files=$(git diff --cached --name-only --diff-filter=AM)
 fi
@@ -56,7 +59,9 @@ done <<< "$files"
 
 # Lines to scan: added lines of staged changes, or every line of tracked files.
 scan_lines() {
-  if [[ "$mode" == "--all" ]]; then
+  if [[ "$mode" == "--message" ]]; then
+    awk '!/^#/ { print "COMMIT_MSG:" NR ":" $0 }' "${2:?commit message file}"
+  elif [[ "$mode" == "--all" ]]; then
     git grep -I -n -E '.' -- . | grep -Ev "^($(echo "$skip_re" | sed 's/^\^(//; s/)\$$//')):" || true
   else
     git diff --cached -U0 --diff-filter=AM --no-color | awk '
@@ -67,7 +72,7 @@ scan_lines() {
   fi
 }
 
-lines=$(scan_lines)
+lines=$(scan_lines "$@")
 for entry in "${patterns[@]}"; do
   label="${entry%%|*}"
   regex="${entry#*|}"
