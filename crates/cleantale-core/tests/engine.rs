@@ -68,8 +68,23 @@ impl Fixture {
     }
 
     fn clean(&self, report: &ScanReport, ids: &[&str], remover: &dyn Remover, running: &RunningApps) -> clean::CleanReport {
+        let running = running.clone();
+        self.clean_with(report, ids, remover, &move || running.clone())
+    }
+
+    fn clean_with(&self, report: &ScanReport, ids: &[&str], remover: &dyn Remover, running: &dyn Fn() -> RunningApps) -> clean::CleanReport {
         let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
-        clean::clean(&self.catalog, P, &self.roots, report, &ids, Mode::Delete, remover, running, SystemTime::now())
+        clean::clean(&clean::Request {
+            catalog: &self.catalog,
+            platform: P,
+            roots: &self.roots,
+            last_scan: report,
+            group_ids: &ids,
+            mode: Mode::Delete,
+            remover,
+            running,
+            now: SystemTime::now(),
+        })
     }
 }
 
@@ -374,4 +389,57 @@ fn caches_named_after_a_running_app_vendor_or_name_are_skipped() {
     assert_eq!(out.rejected.len(), 2);
     assert_eq!(out.cleaned_groups, vec!["t.caches:Homebrew".to_string()]);
     assert!(f.caches.join("Google/old.bin").exists());
+}
+
+#[test]
+fn a_replaced_group_folder_is_refused() {
+    let f = Fixture::new();
+    let app = f.caches.join("app");
+    write(&app.join("old.bin"), 10);
+    age_tree(&app, 48);
+    let report = f.scan(&none());
+    std::fs::remove_dir_all(&app).unwrap();
+    write(&app.join("other.bin"), 10);
+    age_tree(&app, 48);
+    let rec = Recorder::default();
+    let out = f.clean(&report, &["t.caches:app"], &rec, &none());
+    assert_eq!(out.rejected.len(), 1, "{out:?}");
+    assert!(app.join("other.bin").exists());
+}
+
+#[test]
+fn a_group_that_grew_after_review_is_refused() {
+    let f = Fixture::new();
+    let app = f.caches.join("app");
+    write(&app.join("old.bin"), 10);
+    age_tree(&app, 48);
+    let report = f.scan(&none());
+    write(&app.join("big/moved-in.bin"), 20 * 1024 * 1024);
+    age_tree(&app.join("big"), 48);
+    let rec = Recorder::default();
+    let out = f.clean(&report, &["t.caches:app"], &rec, &none());
+    assert_eq!(out.rejected.len(), 1, "{out:?}");
+    assert!(app.join("big/moved-in.bin").exists());
+    assert!(app.join("old.bin").exists());
+}
+
+#[test]
+fn running_apps_are_checked_again_for_every_group() {
+    let f = Fixture::new();
+    for name in ["a.first", "b.second"] {
+        write(&f.caches.join(name).join("old.bin"), 10);
+    }
+    age_tree(&f.caches, 48);
+    let report = f.scan(&none());
+    // The second app starts while the first group is being cleaned.
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let running = || {
+        let n = calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n == 0 { RunningApps::new() } else { ["b.second".to_string()].into() }
+    };
+    let rec = Recorder::default();
+    let out = f.clean_with(&report, &["t.caches:a.first", "t.caches:b.second"], &rec, &running);
+    assert_eq!(out.cleaned_groups, vec!["t.caches:a.first".to_string()]);
+    assert_eq!(out.rejected.len(), 1);
+    assert!(f.caches.join("b.second/old.bin").exists());
 }

@@ -2,27 +2,29 @@
 //!
 //! Safety rules, all enforced here rather than trusted from the caller:
 //! - The caller names groups by id only. Paths always come from the catalog and the roots.
-//! - Each group's folder is rebuilt from its rule and root and must match the scanned group.
-//! - The group folder must still be a real directory (not a symlink) and not denied.
+//! - Each group's folder is rebuilt from its rule and root and must match the scanned group,
+//!   including its identity (same device and inode as at scan time).
+//! - The group folder must still be a real directory (not a symlink) and not denied, and its
+//!   owning app must not be running (checked again for every group).
 //! - The plan is made again at clean time with the current time, so files that changed since the
-//!   scan are kept.
-//! - Right before removal, each item's canonical path must equal the planned path (no symlink
-//!   swapped in on the way) and lie strictly inside the group folder, and a folder item must still
-//!   be old throughout.
+//!   scan are kept. If the group grew past what the user reviewed, it is refused.
+//! - Right before removal, each item's canonical path must equal the planned path and lie
+//!   strictly inside the group folder, and the item must still be the same object (device, inode,
+//!   type, modification time) and still old. A folder item must also still be old throughout.
 //!
 //! Residual risk: a process running as the same user could swap a folder for a symlink in the
-//! moment between these checks and the removal call. That needs malware already running as the
-//! user; Trash mode keeps even that case recoverable.
+//! moment between these checks and the removal call. That process could already delete those
+//! files itself, so no access is gained; Trash mode keeps even that case recoverable.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::catalog::{Catalog, Grouping, Platform};
+use crate::catalog::{Catalog, Grouping, Platform, Tier};
 use crate::roots::Roots;
 use crate::scan::{self, RunningApps, ScanReport};
-use crate::walk;
+use crate::walk::{self, Identity, Item};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +39,9 @@ pub enum Mode {
 pub trait Remover: Sync {
     fn remove(&self, path: &Path, is_dir: bool, mode: Mode) -> Result<(), String>;
 }
+
+/// A group may grow this much between scan and clean (new old files appear as time passes).
+const GROWTH_SLACK_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,20 +70,22 @@ pub struct CleanReport {
     pub failures: Vec<Failure>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn clean(
-    catalog: &Catalog,
-    platform: Platform,
-    roots: &Roots,
-    last_scan: &ScanReport,
-    group_ids: &[String],
-    mode: Mode,
-    remover: &dyn Remover,
-    running: &RunningApps,
-    now: SystemTime,
-) -> CleanReport {
+pub struct Request<'a> {
+    pub catalog: &'a Catalog,
+    pub platform: Platform,
+    pub roots: &'a Roots,
+    pub last_scan: &'a ScanReport,
+    pub group_ids: &'a [String],
+    pub mode: Mode,
+    pub remover: &'a dyn Remover,
+    /// Asked again before every group, so an app opened during a long clean is respected.
+    pub running: &'a dyn Fn() -> RunningApps,
+    pub now: SystemTime,
+}
+
+pub fn clean(req: &Request) -> CleanReport {
     let mut report = CleanReport {
-        mode,
+        mode: req.mode,
         freed_bytes: 0,
         removed_items: 0,
         removed_files: 0,
@@ -87,31 +94,24 @@ pub fn clean(
         failures: Vec::new(),
     };
     let mut seen = std::collections::HashSet::new();
-    for id in group_ids {
+    for id in req.group_ids {
         if !seen.insert(id.as_str()) {
             continue;
         }
-        let group_dir = match resolve_group(catalog, platform, roots, last_scan, id, running, now) {
+        let (group_dir, cutoff, items) = match prepare_group(req, id) {
             Ok(found) => found,
             Err(reason) => {
                 report.rejected.push(Rejected { group_id: id.clone(), reason });
                 continue;
             }
         };
-        let (group_dir, rule_cutoff) = group_dir;
-        // Fresh plan with the clean-time cutoff: files that changed since the scan are kept.
-        let plan = walk::plan_contents(&group_dir, rule_cutoff);
         let mut any = false;
-        for item in plan.items {
-            if let Err(reason) = verify_item(&item.path, &group_dir) {
+        for item in items {
+            if let Err(reason) = verify_item(&item, &group_dir, cutoff) {
                 report.failures.push(Failure { path: item.path, reason });
                 continue;
             }
-            if item.is_dir && !walk::still_removable_as_one(&item.path, rule_cutoff) {
-                report.failures.push(Failure { path: item.path, reason: "changed while cleaning".into() });
-                continue;
-            }
-            match remover.remove(&item.path, item.is_dir, mode) {
+            match req.remover.remove(&item.path, item.is_dir(), req.mode) {
                 Ok(()) => {
                     any = true;
                     report.freed_bytes += item.bytes;
@@ -128,27 +128,18 @@ pub fn clean(
     report
 }
 
-/// Checks a requested group against the catalog, the roots and the last scan. Returns the group
-/// folder (canonical) and the age cutoff for its rule.
-#[allow(clippy::too_many_arguments)]
-fn resolve_group(
-    catalog: &Catalog,
-    platform: Platform,
-    roots: &Roots,
-    last_scan: &ScanReport,
-    id: &str,
-    running: &RunningApps,
-    now: SystemTime,
-) -> Result<(PathBuf, SystemTime), String> {
-    let scanned = last_scan.group(id).ok_or("not in the last scan")?;
-    let rule = catalog.rule(&scanned.rule_id).ok_or("unknown rule")?;
-    if rule.platform != platform {
+/// Checks a requested group against the catalog, the roots and the last scan, then plans it
+/// again. Returns the group folder (canonical), the age cutoff and the items to remove.
+fn prepare_group(req: &Request, id: &str) -> Result<(PathBuf, SystemTime, Vec<Item>), String> {
+    let scanned = req.last_scan.group(id).ok_or("not in the last scan")?;
+    let rule = req.catalog.rule(&scanned.rule_id).ok_or("unknown rule")?;
+    if rule.platform != req.platform {
         return Err("rule is for another platform".into());
     }
     if scan::group_id(rule, scanned.child.as_deref()) != id {
         return Err("group id does not match its rule".into());
     }
-    let root = roots.get(rule.root).ok_or("root is not available")?;
+    let root = req.roots.get(rule.root).ok_or("root is not available")?;
     let expected = match (rule.grouping, scanned.child.as_deref()) {
         (Grouping::Whole, None) => root.to_path_buf(),
         (Grouping::PerChild, Some(name)) => {
@@ -173,10 +164,26 @@ fn resolve_group(
     if canonical != expected {
         return Err("folder path changed (symlink)".into());
     }
-    if scan::owner_running(scanned.child.as_deref(), running) {
+    let identity = Identity::of(&meta);
+    let Some(scanned_identity) = scanned.dir_identity else {
+        return Err("scan has no folder identity".into());
+    };
+    if (identity.dev, identity.ino) != (scanned_identity.dev, scanned_identity.ino) {
+        return Err("folder was replaced since the scan".into());
+    }
+    if scan::owner_running(scanned.child.as_deref(), &(req.running)()) {
         return Err("the app is running".into());
     }
-    Ok((canonical, scan::cutoff(rule, now)))
+    let cutoff = scan::cutoff(rule, req.now);
+    // Fresh plan with the clean-time cutoff: files that changed since the scan are kept.
+    let plan = walk::plan_contents(&canonical, cutoff);
+    if plan.bytes > scanned.bytes.saturating_add(GROWTH_SLACK_BYTES) {
+        return Err("folder grew since the scan; scan again".into());
+    }
+    if scanned.tier == Tier::Safe && rule.review_above_bytes.is_some_and(|limit| plan.bytes > limit) {
+        return Err("folder now needs review; scan again".into());
+    }
+    Ok((canonical, cutoff, plan.items))
 }
 
 /// A single path component: no separators, no `.` or `..`.
@@ -185,18 +192,29 @@ fn is_plain_name(name: &str) -> bool {
     matches!((parts.next(), parts.next()), (Some(std::path::Component::Normal(_)), None))
 }
 
-/// The item must resolve to exactly itself and sit strictly inside the group folder.
-fn verify_item(path: &Path, group_dir: &Path) -> Result<(), String> {
+/// The item must resolve to exactly itself inside the group folder and still be the object that
+/// was planned, unchanged and old.
+fn verify_item(item: &Item, group_dir: &Path, cutoff: SystemTime) -> Result<(), String> {
+    let path = item.path.as_path();
     if path == group_dir || !path.starts_with(group_dir) {
         return Err("outside the group folder".into());
     }
+    if path.to_str().is_none() {
+        return Err("name is not valid UTF-8".into());
+    }
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("cannot read: {e}"))?;
-    if meta.file_type().is_symlink() {
-        return Err("became a symlink".into());
+    if Identity::of(&meta) != item.identity {
+        return Err("changed since it was planned".into());
+    }
+    if !walk::is_old(&meta, cutoff) {
+        return Err("changed recently".into());
     }
     let canonical = std::fs::canonicalize(path).map_err(|e| format!("cannot resolve: {e}"))?;
     if canonical != path {
         return Err("path changed (symlink)".into());
+    }
+    if item.is_dir() && !walk::still_removable_as_one(path, &item.identity, cutoff) {
+        return Err("folder changed while cleaning".into());
     }
     Ok(())
 }

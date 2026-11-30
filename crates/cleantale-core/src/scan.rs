@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::catalog::{Catalog, Grouping, Platform, Rule, Tier};
 use crate::roots::Roots;
-use crate::walk::{self, Plan};
+use crate::walk::{self, Identity, Plan};
 
 /// Lower-cased names that identify apps running now: bundle ids, app names and the parts of a
 /// bundle id after its first segment (`com.google.Chrome` gives `google` and `chrome`). A cache
@@ -48,6 +48,9 @@ pub struct Group {
     pub kept_recent: u64,
     pub skipped_links: u64,
     pub errors: u64,
+    /// Identity of the group folder at scan time; cleaning refuses a replaced folder.
+    #[serde(skip)]
+    pub dir_identity: Option<Identity>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -143,7 +146,9 @@ fn make_group(rule: &Rule, child: Option<String>, path: PathBuf, plan: &Plan, ru
     let owner_running = owner_running(child.as_deref(), running);
     let too_large = rule.review_above_bytes.is_some_and(|limit| plan.bytes > limit);
     let tier = if too_large { Tier::Review } else { rule.tier };
+    let dir_identity = std::fs::symlink_metadata(&path).ok().map(|m| Identity::of(&m));
     Group {
+        dir_identity,
         id: group_id(rule, child.as_deref()),
         rule_id: rule.id.clone(),
         preselected: tier == Tier::Safe && !owner_running,

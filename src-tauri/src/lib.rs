@@ -56,8 +56,10 @@ async fn scan(state: State<'_, AppState>) -> Result<ScanReport, String> {
     Ok(report)
 }
 
+/// Always moves to the Trash. The webview cannot ask for permanent deletion; if that is offered
+/// later it needs its own native confirmation bound to the reviewed selection.
 #[tauri::command]
-async fn clean(state: State<'_, AppState>, group_ids: Vec<String>, mode: Mode) -> Result<CleanReport, String> {
+async fn clean(state: State<'_, AppState>, group_ids: Vec<String>) -> Result<CleanReport, String> {
     let platform = platform()?;
     // Take the scan out so a second clean needs a new scan.
     let last_scan = state
@@ -68,17 +70,17 @@ async fn clean(state: State<'_, AppState>, group_ids: Vec<String>, mode: Mode) -
         .ok_or_else(|| "Scan again before cleaning".to_string())?;
     let catalog = state.catalog.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
-        clean::clean(
-            &catalog,
+        clean::clean(&clean::Request {
+            catalog: &catalog,
             platform,
-            &Roots::system(),
-            &last_scan,
-            &group_ids,
-            mode,
-            &SystemRemover::new(),
-            &running_apps(),
-            SystemTime::now(),
-        )
+            roots: &Roots::system(),
+            last_scan: &last_scan,
+            group_ids: &group_ids,
+            mode: Mode::Trash,
+            remover: &SystemRemover::new(),
+            running: &running_apps,
+            now: SystemTime::now(),
+        })
     })
     .await
     .map_err(|e| e.to_string())?;

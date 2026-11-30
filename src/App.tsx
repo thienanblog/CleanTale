@@ -43,7 +43,7 @@ export default function App() {
     setBusy("clean");
     setError(null);
     try {
-      setResult(await api.clean([...selected], "trash"));
+      setResult(await api.clean([...selected]));
       setHistory(await api.history());
     } catch (e) {
       setError(String(e));

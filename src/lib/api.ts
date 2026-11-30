@@ -69,7 +69,8 @@ export interface HistoryEntry {
 export const api = {
   rules: () => invoke<Rule[]>("rules"),
   scan: () => invoke<ScanReport>("scan"),
-  clean: (groupIds: string[], mode: Mode) => invoke<CleanReport>("clean", { groupIds, mode }),
+  /** Always moves to the Trash; the backend does not accept a mode from the UI. */
+  clean: (groupIds: string[]) => invoke<CleanReport>("clean", { groupIds }),
   history: () => invoke<HistoryEntry[]>("history"),
 };
 

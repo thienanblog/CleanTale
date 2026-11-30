@@ -16,7 +16,9 @@ impl Roots {
     /// Roots for this machine. Kinds whose folder is missing or unreadable are left out.
     pub fn system() -> Roots {
         let mut roots = Roots::default();
-        if let Some(home) = real_home_dir()
+        // Canonicalize the home once; every root below must then already be canonical, so a
+        // symlinked ~/Library (or Caches, Logs) is refused instead of followed.
+        if let Some(home) = real_home_dir().and_then(|h| std::fs::canonicalize(h).ok())
             && cfg!(target_os = "macos")
         {
             roots.insert(RootKind::UserCaches, home.join("Library/Caches"));
@@ -25,17 +27,25 @@ impl Roots {
         roots
     }
 
-    /// Adds a root after canonicalizing it. Returns false (and adds nothing) when the folder
-    /// cannot be resolved, is a symlink, or is not a directory.
+    /// Adds a root. The path must be absolute, a real directory, and already canonical: if any
+    /// component (including an ancestor such as ~/Library) is a symlink, it is refused rather
+    /// than followed. Returns false and adds nothing in that case.
     pub fn insert(&mut self, kind: RootKind, path: impl AsRef<Path>) -> bool {
         let path = path.as_ref();
+        if !path.is_absolute() {
+            return false;
+        }
         let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
         if !meta.is_dir() {
             return false;
         }
-        let Ok(canonical) = std::fs::canonicalize(path) else { return false };
-        self.map.insert(kind, canonical);
-        true
+        match std::fs::canonicalize(path) {
+            Ok(canonical) if canonical == path => {
+                self.map.insert(kind, canonical);
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn get(&self, kind: RootKind) -> Option<&Path> {
@@ -87,17 +97,22 @@ mod tests {
     #[test]
     fn insert_canonicalizes_and_rejects_symlinks() {
         let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("real");
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let real = base.join("real");
         std::fs::create_dir(&real).unwrap();
         let mut roots = Roots::default();
         assert!(roots.insert(RootKind::UserCaches, &real));
-        assert_eq!(roots.get(RootKind::UserCaches).unwrap(), std::fs::canonicalize(&real).unwrap());
+        assert_eq!(roots.get(RootKind::UserCaches).unwrap(), real);
+        assert!(!roots.insert(RootKind::UserLogs, base.join("real/../real")), "non-canonical");
 
         #[cfg(unix)]
         {
-            let link = dir.path().join("link");
+            let link = base.join("link");
             std::os::unix::fs::symlink(&real, &link).unwrap();
             assert!(!roots.insert(RootKind::UserLogs, &link));
+            // A real folder reached through a symlinked ancestor (like a symlinked ~/Library).
+            std::fs::create_dir(real.join("Logs")).unwrap();
+            assert!(!roots.insert(RootKind::UserLogs, link.join("Logs")));
             assert!(roots.get(RootKind::UserLogs).is_none());
         }
         assert!(!roots.insert(RootKind::UserLogs, dir.path().join("missing")));
