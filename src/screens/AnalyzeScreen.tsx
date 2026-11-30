@@ -403,6 +403,7 @@ export function AnalyzeScreen({ onTrashed }: { onTrashed: () => void }) {
           </p>
         )}
         {result && result.errors > 0 && <p className="text-[13px] text-ink-3">{t.unreadableCount(result.errors)}</p>}
+        {listing?.folded && <p className="text-[13px] text-ink-3">{t.foldedNote}</p>}
 
         {listing && (
           <nav className="flex flex-wrap items-center gap-1 text-[13px]" aria-label={t.inThisFolder}>

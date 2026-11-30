@@ -232,8 +232,10 @@ export interface AnalyzeListing {
   entries: AnalyzeEntry[];
   /** Entries after the limit, added up. */
   rest: { count: number; bytes: number; files: number };
-  /** Small files directly in this folder (no entries of their own). */
+  /** Small files and folders under 1 MB directly in this folder, added up (no entries of their own). */
   small: { count: number; bytes: number; files: number };
+  /** The folder was too large to list fully; part of it is only added up in `small`. */
+  folded: boolean;
 }
 
 export interface AnalyzeTrashReport {

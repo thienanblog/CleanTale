@@ -56,7 +56,9 @@ React UI ──invoke(group ids only)──▶ Tauri commands (src-tauri/src/lib
   checks identity, growth, deny list and running apps, plans again, then verifies every item right
   before removal. It and `analyze::trash` are the only places that remove files.
 - **analyze.rs**: the space analyzer. Walks one folder the user granted (home or another folder)
-  read-only into a tree (no symlinks, no other volumes, other apps' containers not opened), and
+  read-only into a compact tree (80-byte nodes, folders under 1 MB added up into their parent, a node
+  budget; keep peak memory low, measured with `examples/analyze.rs`; no symlinks, no other volumes,
+  other apps' containers not opened), and
   moves chosen tree entries to the Trash under its own guards (see invariant 8).
 - **remover.rs**: Trash (macOS uses `NSFileManager`, which works in the sandbox) or delete (tests only).
 - **src-tauri/src/macos.rs**: the `~/Library` grant and the analyzer's home / other-folder grants
