@@ -82,7 +82,7 @@ export default function App() {
   const isCleanView = view === "overview" || ruleView !== null;
 
   return (
-    <div className="grid h-screen grid-cols-[224px_minmax(0,1fr)] bg-canvas">
+    <div className="grid h-screen grid-cols-[248px_minmax(0,1fr)] bg-canvas">
       <TitleBarDragRegion />
       <nav className={cn("flex min-h-0 flex-col border-r bg-sidebar px-3 pb-3", isMac ? "pt-11" : "pt-4")}>
         {/* The macOS title bar shows no text, so the sidebar names the app. Windows already shows
@@ -99,7 +99,8 @@ export default function App() {
             <NavItem
               key={r.id}
               icon={r.root === "user-logs" ? <FileText /> : <Package />}
-              label={r.title[lang]}
+              label={(r.nav ?? r.title)[lang]}
+              hint={r.title[lang]}
               count={ruleCount(r.id)}
               active={ruleView === r.id}
               onClick={() => setView(`rule:${r.id}`)}
@@ -171,10 +172,19 @@ function NavSection({ label, children }: { label: string; children: ReactNode })
   );
 }
 
-function NavItem(props: { icon: ReactNode; label: string; count?: string; active: boolean; onClick: () => void }) {
+function NavItem(props: {
+  icon: ReactNode;
+  label: string;
+  /** Full name shown on hover when the label is shortened or cut. */
+  hint?: string;
+  count?: string;
+  active: boolean;
+  onClick: () => void;
+}) {
   return (
     <button
       onClick={props.onClick}
+      title={props.hint}
       aria-current={props.active ? "page" : undefined}
       className={cn(
         "flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13.5px] transition-colors [&>svg]:size-4 [&>svg]:shrink-0",

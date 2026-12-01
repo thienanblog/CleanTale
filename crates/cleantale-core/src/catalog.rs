@@ -72,6 +72,9 @@ pub struct Rule {
     #[serde(default)]
     pub quick: bool,
     pub title: Text,
+    /// Short label for the sidebar, where `title` may not fit (Vietnamese titles run long).
+    #[serde(default)]
+    pub nav: Option<Text>,
     pub why: Text,
     #[serde(default)]
     pub deny: Vec<String>,
@@ -153,6 +156,19 @@ mod tests {
         }
         for name in ["Google", "com.vng.zalo", "Homebrew", "pip"] {
             assert!(!rule.denies(name), "{name} should be allowed");
+        }
+    }
+
+    #[test]
+    fn sidebar_labels_are_short() {
+        // The sidebar shows `nav` (or `title`) next to a size. 16 characters stands in for the real
+        // limit, measured in Be Vietnam Pro semibold 13.5px: about 112px beside "123,4 GB" in the
+        // 248px sidebar. Check the width by eye when adding a label with wide letters.
+        for rule in &Catalog::builtin().rules {
+            let label = rule.nav.as_ref().unwrap_or(&rule.title);
+            for text in [&label.en, &label.vi] {
+                assert!(text.chars().count() <= 16, "{}: sidebar label {text:?} is too long", rule.id);
+            }
         }
     }
 
