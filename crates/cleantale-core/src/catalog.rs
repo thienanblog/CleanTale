@@ -161,7 +161,9 @@ mod tests {
 
     #[test]
     fn sidebar_labels_are_short() {
-        // The sidebar shows `nav` (or `title`) next to a size; longer labels get cut off.
+        // The sidebar shows `nav` (or `title`) next to a size. 16 characters stands in for the real
+        // limit, measured in Be Vietnam Pro semibold 13.5px: about 112px beside "123,4 GB" in the
+        // 248px sidebar. Check the width by eye when adding a label with wide letters.
         for rule in &Catalog::builtin().rules {
             let label = rule.nav.as_ref().unwrap_or(&rule.title);
             for text in [&label.en, &label.vi] {

@@ -49,6 +49,7 @@ const vi = {
   tabRules: "Quy tắc",
   tabAbout: "Giới thiệu",
   language: "Ngôn ngữ",
+  langSystem: "Theo hệ thống",
   appearance: "Giao diện",
   themeSystem: "Theo hệ thống",
   themeLight: "Sáng",
@@ -240,6 +241,7 @@ const en: Strings = {
   tabRules: "Rules",
   tabAbout: "About",
   language: "Language",
+  langSystem: "System",
   appearance: "Appearance",
   themeSystem: "System",
   themeLight: "Light",
@@ -387,8 +389,8 @@ const en: Strings = {
   backToStart: "Back",
 };
 
-// A new key: the old `cleantale.lang` saved a fixed language even when the user never chose one
-// in Settings, so earlier builds start over from the system language.
+// A new key on purpose: before the first release, every build starts over once from the system
+// language (owner decision 2026-12-01). A language picked under the old `cleantale.lang` is dropped.
 const STORAGE_KEY = "cleantale.langPref";
 const LEGACY_KEY = "cleantale.lang";
 

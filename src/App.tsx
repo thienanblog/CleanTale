@@ -184,7 +184,7 @@ function NavItem(props: {
   return (
     <button
       onClick={props.onClick}
-      title={props.hint ?? props.label}
+      title={props.hint}
       aria-current={props.active ? "page" : undefined}
       className={cn(
         "flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13.5px] transition-colors [&>svg]:size-4 [&>svg]:shrink-0",

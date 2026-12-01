@@ -113,7 +113,7 @@ export function SettingsScreen(props: { rules: Rule[]; access: AccessStatus | nu
                 value={pref}
                 onChange={setPref}
                 options={[
-                  { value: "system", label: t.themeSystem, icon: <Monitor className="size-3.5" aria-hidden /> },
+                  { value: "system", label: t.langSystem, icon: <Monitor className="size-3.5" aria-hidden /> },
                   { value: "vi", label: "Tiếng Việt" },
                   { value: "en", label: "English" },
                 ]}
