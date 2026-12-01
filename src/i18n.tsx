@@ -1,7 +1,10 @@
-// Vietnamese and English UI text. The choice is stored locally; the default follows the system.
-import { createContext, useContext, useState, type ReactNode } from "react";
+// Vietnamese and English UI text. The language follows the system (English unless the system prefers
+// Vietnamese) until the user picks one in Settings; that choice is stored locally.
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 
 export type Lang = "vi" | "en";
+/** The Settings choice: follow the system, or a fixed language. */
+export type LangPref = "system" | Lang;
 
 const vi = {
   appName: "CleanTale",
@@ -384,23 +387,41 @@ const en: Strings = {
   backToStart: "Back",
 };
 
-const STORAGE_KEY = "cleantale.lang";
+// A new key: the old `cleantale.lang` saved a fixed language even when the user never chose one
+// in Settings, so earlier builds start over from the system language.
+const STORAGE_KEY = "cleantale.langPref";
+const LEGACY_KEY = "cleantale.lang";
 
-function initialLang(): Lang {
+function savedPref(): LangPref {
+  localStorage.removeItem(LEGACY_KEY);
   const saved = localStorage.getItem(STORAGE_KEY);
-  if (saved === "vi" || saved === "en") return saved;
+  return saved === "vi" || saved === "en" ? saved : "system";
+}
+
+function systemLang(): Lang {
   return navigator.language.toLowerCase().startsWith("vi") ? "vi" : "en";
 }
 
-const Ctx = createContext<{ lang: Lang; t: Strings; setLang: (l: Lang) => void } | null>(null);
+const Ctx = createContext<{ lang: Lang; pref: LangPref; t: Strings; setPref: (p: LangPref) => void } | null>(null);
 
 export function LanguageProvider({ children }: { children: ReactNode }) {
-  const [lang, setLangState] = useState<Lang>(initialLang);
-  const setLang = (l: Lang) => {
-    localStorage.setItem(STORAGE_KEY, l);
-    setLangState(l);
+  const [pref, setPrefState] = useState<LangPref>(savedPref);
+  const [system, setSystem] = useState<Lang>(systemLang);
+  useEffect(() => {
+    const onChange = () => setSystem(systemLang());
+    window.addEventListener("languagechange", onChange);
+    return () => window.removeEventListener("languagechange", onChange);
+  }, []);
+  const setPref = (p: LangPref) => {
+    if (p === "system") localStorage.removeItem(STORAGE_KEY);
+    else localStorage.setItem(STORAGE_KEY, p);
+    setPrefState(p);
   };
-  return <Ctx.Provider value={{ lang, t: lang === "vi" ? vi : en, setLang }}>{children}</Ctx.Provider>;
+  const lang = pref === "system" ? system : pref;
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+  return <Ctx.Provider value={{ lang, pref, t: lang === "vi" ? vi : en, setPref }}>{children}</Ctx.Provider>;
 }
 
 export function useI18n() {

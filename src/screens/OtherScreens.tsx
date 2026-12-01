@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Panel } from "@/components/ui/tag";
 import { Logo } from "@/components/Logo";
 import { Screen } from "@/components/Screen";
-import { useI18n, type Lang } from "@/i18n";
+import { useI18n, type LangPref } from "@/i18n";
 import { api, formatBytes, type AccessStatus, type HistoryEntry, type Rule } from "@/lib/api";
 import { useTheme, type Theme } from "@/theme";
 
@@ -87,7 +87,7 @@ export function Onboarding({ onGranted }: { onGranted: () => void }) {
 }
 
 export function SettingsScreen(props: { rules: Rule[]; access: AccessStatus | null; onAccessChanged: () => void }) {
-  const { t, lang, setLang } = useI18n();
+  const { t, lang, pref, setPref } = useI18n();
   const { theme, setTheme } = useTheme();
   const [version, setVersion] = useState("");
   const { grant, message, busy } = useGrant(props.onAccessChanged);
@@ -108,11 +108,12 @@ export function SettingsScreen(props: { rules: Rule[]; access: AccessStatus | nu
         <TabsContent value="general">
           <Panel className="divide-y">
             <SettingRow label={t.language}>
-              <Segmented<Lang>
+              <Segmented<LangPref>
                 label={t.language}
-                value={lang}
-                onChange={setLang}
+                value={pref}
+                onChange={setPref}
                 options={[
+                  { value: "system", label: t.themeSystem, icon: <Monitor className="size-3.5" aria-hidden /> },
                   { value: "vi", label: "Tiếng Việt" },
                   { value: "en", label: "English" },
                 ]}

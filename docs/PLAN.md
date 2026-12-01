@@ -18,7 +18,7 @@ Status: draft after the first interview (2026-11-30). Free app, open source unde
 | Telemetry | None. Feedback through GitHub Issues; the stores also need a support page and privacy policy URL. |
 | Source | Open source, MIT license (`LICENSE`). The repository goes public once the owner confirms. |
 | Background cleaning | Not in v1. Reminders only. |
-| Languages | Vietnamese and English. |
+| Languages | Vietnamese and English. Follows the system language (English unless the system prefers Vietnamese); Settings can pin Vietnamese or English or go back to System. Sidebar entries use a short `nav` label from `rules.toml` (16 characters at most) with the full title on hover. |
 | Minimum OS | macOS 13+, Windows 10 22H2+. |
 | Signing | Existing Apple Developer team. Microsoft Store signs MSIX packages itself. |
 | Name | CleanTale (check name availability on both stores). |

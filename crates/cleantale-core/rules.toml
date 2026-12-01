@@ -7,6 +7,7 @@
 # min_age_hours        files modified more recently are kept
 # review_above_bytes   groups larger than this start unselected (often downloaded assets such as models)
 # quick     part of the quick scan ("app caches only"); a full scan covers every rule
+# nav       optional short label for the sidebar (falls back to title); keep it to 16 characters
 # deny      sub-folders of the root that are never touched. Case-insensitive.
 #           "name" exact, "prefix*", "*suffix", "*part*".
 
@@ -20,6 +21,7 @@ tier = "safe"
 review_above_bytes = 1073741824
 quick = true
 title = { en = "App caches", vi = "Bộ nhớ đệm của app" }
+nav = { en = "App caches", vi = "Bộ nhớ đệm app" }
 why = { en = "Apps store temporary copies here and recreate them when needed.", vi = "App lưu bản tạm ở đây và tự tạo lại khi cần." }
 deny = [
   # Apple system caches: macOS manages these itself.
@@ -60,5 +62,6 @@ grouping = "whole"
 min_age_hours = 168
 tier = "safe"
 title = { en = "App logs and crash reports", vi = "Nhật ký và báo cáo lỗi của app" }
+nav = { en = "Logs & crashes", vi = "Nhật ký & lỗi" }
 why = { en = "Logs older than 7 days are only useful for troubleshooting old problems.", vi = "Nhật ký cũ hơn 7 ngày chỉ dùng để tra lỗi cũ." }
 deny = []

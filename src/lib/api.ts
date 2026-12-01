@@ -22,6 +22,8 @@ export interface Rule {
   /** Part of the quick scan ("app caches only"). */
   quick: boolean;
   title: Text;
+  /** Short sidebar label; falls back to `title`. */
+  nav: Text | null;
   why: Text;
   deny: string[];
 }
