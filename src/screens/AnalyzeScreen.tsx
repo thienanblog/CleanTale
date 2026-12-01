@@ -557,7 +557,7 @@ export function AnalyzeScreen({ onTrashed }: { onTrashed: () => void }) {
   );
 }
 
-function TargetCard(props: { icon: ReactNode; title: string; desc: string; action: ReactNode }) {
+export function TargetCard(props: { icon: ReactNode; title: string; desc: string; action: ReactNode }) {
   return (
     <Panel className="flex flex-col gap-3 p-5">
       <span className="flex size-10 items-center justify-center rounded-lg bg-accent-soft text-accent-ink [&>svg]:size-5">{props.icon}</span>

@@ -2,6 +2,7 @@
 //! from the built-in rule catalog and the resolved roots on this side.
 
 mod analysis;
+mod duplicates;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -28,6 +29,8 @@ struct AppState {
     /// The space analyzer: its running walk, its tree and the other folder granted.
     analysis: analysis::Analysis,
     analysis_file: PathBuf,
+    /// The duplicate finder: its running search and its result.
+    duplicates: duplicates::Duplicates,
     /// The in-memory scan. `clean` only accepts groups from a scan that finished here; the saved
     /// summary on disk is display-only and never loaded into it.
     session: ScanSession,
@@ -343,6 +346,7 @@ pub fn run() {
                 catalog: Catalog::builtin(),
                 analysis,
                 analysis_file: data_dir.join("last-analysis.json"),
+                duplicates: duplicates::Duplicates::default(),
                 session: ScanSession::default(),
                 history_file: data_dir.join("history.jsonl"),
                 summary_file: data_dir.join("last-scan.json"),
@@ -373,7 +377,12 @@ pub fn run() {
             analysis::analyze_list,
             analysis::analyze_reveal,
             analysis::analyze_trash,
-            analysis::analyze_last
+            analysis::analyze_last,
+            duplicates::duplicates_start,
+            duplicates::duplicates_cancel,
+            duplicates::duplicates_view,
+            duplicates::duplicates_reveal,
+            duplicates::duplicates_trash
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

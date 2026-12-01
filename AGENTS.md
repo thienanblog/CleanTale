@@ -7,7 +7,8 @@ source of truth for architecture, safety rules, workflow and privacy. `CLAUDE.md
 
 A free, open-source (MIT) desktop app for macOS and Windows that finds app caches and logs that are
 safe to remove and moves them to the Trash / Recycle Bin. Its space analysis shows what fills a folder
-the user grants (home or another), where chosen files can also go to the Trash. Everyday users are the audience, not only
+the user grants (home or another), where chosen files can also go to the Trash, and its duplicate
+finder lists files with exactly the same content in such a folder so extra copies can go to the Trash. Everyday users are the audience, not only
 developers. It ships only through the Mac App Store and the Microsoft Store, so there is no
 self-updater. Product decisions and phases live in [docs/PLAN.md](docs/PLAN.md).
 
@@ -21,6 +22,7 @@ third-party app, permanent deletion from the UI, network calls, telemetry.
 | `crates/cleantale-core/` | Scan and clean engine (pure Rust, no Tauri). All safety logic lives here. |
 | `crates/cleantale-core/rules.toml` | Built-in rule catalog and deny list, compiled into the app. |
 | `crates/cleantale-core/tests/engine.rs` | End-to-end safety tests on temp folders. |
+| `crates/cleantale-core/tests/duplicates.rs` | Safety tests of the duplicate finder (invariant 9). |
 | `crates/cleantale-core/examples/scan.rs` | Read-only scan of the current machine (never removes). |
 | `src-tauri/` | Tauri 2 shell: commands (`src/lib.rs`), macOS glue (`src/macos.rs`), entitlements, config. |
 | `src/` | React + TypeScript + Tailwind + Radix primitives. `index.css` (design tokens), `components/ui/` (own components), `lib/api.ts` (typed commands), `lib/scanner.ts` (scan state), `i18n.tsx` (vi/en), `screens/`. |
@@ -39,6 +41,7 @@ React UI ──invoke(group ids only)──▶ Tauri commands (src-tauri/src/lib
                            cleantale-core
   catalog (rules.toml) ─▶ roots (real home, canonical) ─▶ scan ─▶ walk (plan per group)
                                                           clean ─▶ re-plan + verify ─▶ remover (Trash)
+  granted folder ─▶ analyze (tree) / duplicates (size ▶ BLAKE3 groups) ─▶ verify ─▶ remover (Trash)
                                                           history (JSON lines in the app data folder)
 ```
 
@@ -54,24 +57,32 @@ React UI ──invoke(group ids only)──▶ Tauri commands (src-tauri/src/lib
   running. Scanning never changes the disk.
 - **clean.rs**: takes group ids from the last scan, rebuilds each group path from catalog and roots,
   checks identity, growth, deny list and running apps, plans again, then verifies every item right
-  before removal. It and `analyze::trash` are the only places that remove files.
+  before removal. It, `analyze::trash` and `duplicates::trash` are the only places that remove files.
 - **analyze.rs**: the space analyzer. Walks one folder the user granted (home or another folder)
   read-only into a compact tree (80-byte nodes, folders under 1 MB added up into their parent, a node
   budget; keep peak memory low, measured with `examples/analyze.rs`; no symlinks, no other volumes,
   other apps' containers not opened), and
   moves chosen tree entries to the Trash under its own guards (see invariant 8).
+- **duplicates.rs**: the duplicate finder. Walks one granted folder read-only (no symlinks, no other
+  volumes, never `~/Library`; the analyzer's guards on the whole path; below the folder also no hidden
+  entries, packages or developer folders; iCloud-only files skipped so nothing downloads), keeps a
+  record per file of at least 1 MB, then hashes only files sharing a size (BLAKE3 of head and tail,
+  then the whole file). Hard links count once. Moves chosen copies to the Trash under invariant 9.
 - **remover.rs**: Trash (macOS uses `NSFileManager`, which works in the sandbox) or delete (tests only).
 - **src-tauri/src/macos.rs**: the `~/Library` grant and the analyzer's home / other-folder grants
   (open panel plus app-scoped security-scoped bookmarks restored at launch), running apps, app display
   names, "Show in Finder". AppKit calls run on the main thread.
 - **src-tauri/src/analysis.rs**: analyzer commands. The webview sends a target ("home"/"other"),
   the tree id and node ids; every path is resolved from the tree on the Rust side.
+- **src-tauri/src/duplicates.rs**: duplicate finder commands. Same targets and grants as the analyzer;
+  the webview sends the search id and file ids only.
 
 ### Safety invariants (do not break; each one has tests)
 
-1. The webview sends ids only (group ids, analyzer node ids). Paths always come from the catalog and the
+1. The webview sends ids only (group ids, analyzer node ids, duplicate file ids). Paths always come from the catalog and the
    roots, or from the analyzer tree built on the Rust side.
-2. The webview cannot request permanent deletion. `clean` and `analyze::trash` always use the Trash.
+2. The webview cannot request permanent deletion. `clean`, `analyze::trash` and `duplicates::trash`
+   always use the Trash.
 3. Nothing outside a rule root is ever removed; the group folder and the root themselves are kept.
 4. Symlinks, mount points and special files are never touched anywhere. Cache folders directly under
    `~/Library/Caches` that are hidden, backup-like, Apple's own, updater staging or named after
@@ -88,8 +99,18 @@ React UI ──invoke(group ids only)──▶ Tauri commands (src-tauri/src/lib
    (or any parent's, up to the root) changed since the walk. A folder is walked again right before the
    move and must match what was reviewed. Without a known home folder, or on a platform without stable
    file identities (Windows for now), nothing moves. A saved analysis is display only.
+9. The duplicate finder only moves files of its current search, and every group always keeps a copy.
+   A request that names every remaining copy of a group is refused for that group. Before anything in
+   a group moves, one copy that was not chosen must still be the same file (device, inode, size,
+   exact modification time, same real parent folder, not a link, not iCloud-only) with the same full
+   BLAKE3 hash; without it nothing in the group moves (also when copies vanished since the search).
+   Each chosen file must pass the same checks, read through a descriptor opened without following
+   links, outside protected places (Library, media libraries and secrets anywhere in the path; hidden
+   entries, packages and developer folders below the searched folder), and the kept copy is checked
+   again right before each move. Hard links of one file are one copy. Nothing moves without a known
+   home folder or on a platform without stable file identities (Windows for now).
 
-A change that touches `walk.rs`, `clean.rs`, `analyze.rs`, `roots.rs`, `remover.rs` or the deny list needs a test that
+A change that touches `walk.rs`, `clean.rs`, `analyze.rs`, `duplicates.rs`, `roots.rs`, `remover.rs` or the deny list needs a test that
 proves the invariant still holds, and it counts as high risk in review.
 
 ### Platform notes
@@ -112,6 +133,7 @@ cargo test -p cleantale-core                           # engine and safety tests
 cargo clippy --workspace --all-targets                 # must be warning-free
 pnpm build                                             # type-check and build the UI
 cargo run -p cleantale-core --example scan --release   # read-only scan of this machine
+cargo run -p cleantale-core --example duplicates --release  # read-only duplicate search (counts only)
 scripts/check-privacy.sh                               # privacy check (also runs as pre-commit hook)
 git config core.hooksPath .githooks                    # enable the hooks once per clone
 ```

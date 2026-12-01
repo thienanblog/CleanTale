@@ -48,11 +48,11 @@ pub struct Target {
 
 /// The home folder, canonical: tree paths are canonical, so the guards and the container skip list
 /// compare against the same spelling.
-fn home_dir() -> Option<PathBuf> {
+pub(crate) fn home_dir() -> Option<PathBuf> {
     real_home_dir().map(|h| std::fs::canonicalize(&h).unwrap_or(h))
 }
 
-fn target_path(state: &AppState, target: &str) -> Result<PathBuf, String> {
+pub(crate) fn target_path(state: &AppState, target: &str) -> Result<PathBuf, String> {
     match target {
         HOME => home_dir().ok_or_else(|| "home folder not found".to_string()),
         OTHER => state.analysis.other.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(|| "no folder chosen".to_string()),
@@ -61,7 +61,7 @@ fn target_path(state: &AppState, target: &str) -> Result<PathBuf, String> {
 }
 
 /// The protected home locations, or None when the home folder is unknown (then nothing moves).
-fn guards() -> Option<Guards> {
+pub(crate) fn guards() -> Option<Guards> {
     home_dir().map(|h| Guards::new(&h))
 }
 
