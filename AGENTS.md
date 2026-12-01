@@ -64,8 +64,9 @@ React UI ──invoke(group ids only)──▶ Tauri commands (src-tauri/src/lib
   other apps' containers not opened), and
   moves chosen tree entries to the Trash under its own guards (see invariant 8).
 - **duplicates.rs**: the duplicate finder. Walks one granted folder read-only (no symlinks, no other
-  volumes, never `~/Library`; the analyzer's guards on the whole path; below the folder also no hidden
-  entries, packages or developer folders; iCloud-only files skipped so nothing downloads), keeps a
+  volumes, never `~/Library`, also under another path spelling; the analyzer's guards on the whole
+  path; below the folder also no hidden entries, package-like folders or developer folders; no files
+  with a resource fork; iCloud-only files skipped and downloads turned off), keeps a
   record per file of at least 1 MB, then hashes only files sharing a size (BLAKE3 of head and tail,
   then the whole file). Hard links count once. Moves chosen copies to the Trash under invariant 9.
 - **remover.rs**: Trash (macOS uses `NSFileManager`, which works in the sandbox) or delete (tests only).
@@ -100,14 +101,16 @@ React UI ──invoke(group ids only)──▶ Tauri commands (src-tauri/src/lib
    move and must match what was reviewed. Without a known home folder, or on a platform without stable
    file identities (Windows for now), nothing moves. A saved analysis is display only.
 9. The duplicate finder only moves files of its current search, and every group always keeps a copy.
-   A request that names every remaining copy of a group is refused for that group. Before anything in
+   Removals (its own and the analyzer's) run one at a time. A request that names every remaining
+   copy of a group is refused for that group. Before anything in
    a group moves, one copy that was not chosen must still be the same file (device, inode, size,
    exact modification time, same real parent folder, not a link, not iCloud-only) with the same full
    BLAKE3 hash; without it nothing in the group moves (also when copies vanished since the search).
    Each chosen file must pass the same checks, read through a descriptor opened without following
    links, outside protected places (Library, media libraries and secrets anywhere in the path; hidden
-   entries, packages and developer folders below the searched folder), and the kept copy is checked
-   again right before each move. Hard links of one file are one copy. Nothing moves without a known
+   entries, package-like and developer folders below the searched folder, files with a resource
+   fork). Before each move the kept copy is read again and the chosen file's identity is checked
+   once more. Hard links of one file are one copy. Nothing moves without a known
    home folder or on a platform without stable file identities (Windows for now).
 
 A change that touches `walk.rs`, `clean.rs`, `analyze.rs`, `duplicates.rs`, `roots.rs`, `remover.rs` or the deny list needs a test that

@@ -522,3 +522,120 @@ fn ordinary_folder_names_are_searched() {
     h.put("Music/pods/b.mp3", A);
     assert_eq!(h.search().view(100).groups.len(), 1);
 }
+
+/// Rewrites the kept copy (same size, time put back) during the first move.
+struct RewriteKeeperOnFirstMove {
+    keeper: PathBuf,
+    inner: Recorder,
+}
+
+impl Remover for RewriteKeeperOnFirstMove {
+    fn remove(&self, path: &Path, is_dir: bool, mode: Mode) -> Result<(), String> {
+        let first = self.inner.paths().is_empty();
+        let result = self.inner.remove(path, is_dir, mode);
+        if first {
+            rewrite_keeping_time(&self.keeper, B);
+        }
+        result
+    }
+}
+
+#[test]
+fn keeper_rewritten_between_moves_keeps_the_last_original() {
+    let h = Home::new();
+    let keep = h.put("a/x.bin", A);
+    h.put("b/x.bin", A);
+    h.put("c/x.bin", A);
+    let mut search = h.search();
+    let view = search.view(100);
+    let ids = [id_of(&view, "b/x.bin"), id_of(&view, "c/x.bin")];
+    let remover = RewriteKeeperOnFirstMove { keeper: keep, inner: Recorder::new() };
+    let report = duplicates::trash(&mut search, &ids, Some(&h.guards), &remover);
+    assert_eq!(report.moved_files, 1, "{report:?}");
+    let left: Vec<bool> = ["b/x.bin", "c/x.bin"].iter().map(|r| h.home.join(r).exists()).collect();
+    assert_eq!(left.iter().filter(|e| **e).count(), 1, "one original must stay");
+    assert_eq!(std::fs::read(h.home.join(if left[0] { "b/x.bin" } else { "c/x.bin" })).unwrap(), A);
+}
+
+/// Waits a little inside every move, so two removals would overlap without the lock.
+struct Slow(Recorder);
+
+impl Remover for Slow {
+    fn remove(&self, path: &Path, is_dir: bool, mode: Mode) -> Result<(), String> {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        self.0.remove(path, is_dir, mode)
+    }
+}
+
+#[test]
+fn two_searches_cannot_move_each_others_kept_copy() {
+    let h = Home::new();
+    let a = h.put("x/a.bin", A);
+    let b = h.put("y/a.bin", A);
+    let mut one = h.search();
+    let mut two = h.search();
+    let pick_one = id_of(&one.view(100), "y/a.bin");
+    let pick_two = id_of(&two.view(100), "x/a.bin");
+    let guards = &h.guards;
+    std::thread::scope(|s| {
+        s.spawn(|| duplicates::trash(&mut one, &[pick_one], Some(guards), &Slow(Recorder::new())));
+        s.spawn(|| duplicates::trash(&mut two, &[pick_two], Some(guards), &Slow(Recorder::new())));
+    });
+    assert!(a.exists() || b.exists(), "the last copy must stay");
+}
+
+#[test]
+fn folders_named_like_packages_are_skipped() {
+    let h = Home::new();
+    h.put("Documents/a.bin", A);
+    h.put("Documents/Report.mydoc/media/a.bin", A);
+    h.put("Documents/Album.photosproj/a.bin", A);
+    assert!(h.search().view(100).groups.is_empty());
+    // A folder whose "extension" is only digits is a plain folder.
+    h.put("Documents/v1.2/a.bin", A);
+    assert_eq!(h.search().view(100).groups.len(), 1);
+}
+
+#[cfg(target_os = "macos")]
+fn run(cmd: &str, args: &[&str]) {
+    assert!(std::process::Command::new(cmd).args(args).status().unwrap().success());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn finder_hidden_items_are_skipped_and_refused() {
+    let h = Home::new();
+    h.put("a/x.bin", A);
+    let hidden_file = h.put("b/x.bin", A);
+    let hidden_dir = h.home.join("c");
+    h.put("c/x.bin", A);
+    run("chflags", &["hidden", hidden_file.to_str().unwrap()]);
+    run("chflags", &["hidden", hidden_dir.to_str().unwrap()]);
+    assert!(h.search().view(100).groups.is_empty());
+    // Hidden after the search: refused.
+    let d = h.put("d/x.bin", A);
+    let mut search = h.search();
+    let id_d = id_of(&search.view(100), "d/x.bin");
+    run("chflags", &["hidden", h.home.join("d").to_str().unwrap()]);
+    let report = duplicates::trash(&mut search, &[id_d], Some(&h.guards), &Recorder::new());
+    assert_eq!(report.moved_files, 0, "{report:?}");
+    assert!(d.exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn files_with_a_resource_fork_are_skipped_and_refused() {
+    let h = Home::new();
+    h.put("a/x.bin", A);
+    let forked = h.put("b/x.bin", A);
+    run("xattr", &["-w", "com.apple.ResourceFork", "other bytes", forked.to_str().unwrap()]);
+    assert!(h.search().view(100).groups.is_empty());
+    // A fork added after the search: refused.
+    let c = h.put("c/x.bin", A);
+    let mut search = h.search();
+    let id_c = id_of(&search.view(100), "c/x.bin");
+    run("xattr", &["-w", "com.apple.ResourceFork", "other bytes", c.to_str().unwrap()]);
+    let report = duplicates::trash(&mut search, &[id_c], Some(&h.guards), &Recorder::new());
+    assert_eq!(report.moved_files, 0, "{report:?}");
+    assert!(c.exists());
+}

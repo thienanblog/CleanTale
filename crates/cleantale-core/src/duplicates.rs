@@ -7,17 +7,23 @@
 //! decides the groups. Hard links of one file count once (they share their space).
 //!
 //! The walk never follows symlinks, never leaves the folder's volume and never enters:
-//! `~/Library` (app data, iCloud Drive and other apps' containers live there), photo and music
-//! libraries, secret-looking folders (the same guards as the space analyzer, checked on the whole
-//! path), and below the chosen folder also hidden entries, packages (`.app`, `.framework`…) and
-//! developer folders (`node_modules`…), where copies are usually there on purpose. Files whose
-//! content lives only in iCloud (dataless) are skipped, so the search never downloads them.
+//! `~/Library` (by path and by identity; app data, iCloud Drive and other apps' containers live
+//! there), photo and music libraries, secret-looking folders (the same guards as the space
+//! analyzer, checked on the whole path), and below the chosen folder also hidden entries (dot names
+//! and Finder's hidden flag), folders named like packages (`.app`, `.framework`, any document
+//! package) and developer folders (`node_modules`…), where copies are usually there on purpose.
+//! Files with a resource fork are skipped (the hash covers only the data). Cloud-only (dataless)
+//! files are skipped and reads on the walking threads never download, so nothing is fetched. A
+//! folder swapped for a link while it is listed has its listing dropped.
 //!
 //! Removal ([`trash`]) only moves to the Trash and only takes file ids of the search in memory.
-//! For each group it first proves one copy that stays (not chosen, same identity, same full hash);
-//! without one, nothing in the group moves. Each chosen file must still be the same file (device,
-//! inode, size, modification time, same real parent folder) with the same full hash, read through
-//! a descriptor opened without following links. A request for every copy of a group is refused.
+//! Removals run one at a time in the process. For each group it first proves one copy that stays
+//! (not chosen, same identity, same full hash); without one, nothing in the group moves. Each
+//! chosen file must still be the same file (device, inode, size, modification time, same real
+//! parent folder) with the same full hash, read through a descriptor opened without following
+//! links; the kept copy is read again before each move, and the chosen file's identity is checked
+//! once more right before it. A request for every copy of a group is refused. What remains is the
+//! short gap between that last check and the system's move, which works on a path.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -45,38 +51,8 @@ const BUFFER: usize = 256 * 1024;
 /// Most groups sent to the UI at once (largest first).
 pub const VIEW_GROUPS: usize = 5000;
 
-/// Folder extensions of packages: a folder Finder shows as one item (apps, plug-ins, libraries,
-/// documents). Copies inside them belong to the package.
-const PACKAGES: &[&str] = &[
-    "app",
-    "appex",
-    "bundle",
-    "component",
-    "dsym",
-    "fcpbundle",
-    "framework",
-    "imovielibrary",
-    "kext",
-    "key",
-    "logicx",
-    "lrdata",
-    "lrlibrary",
-    "mdimporter",
-    "numbers",
-    "pages",
-    "photoslibrary",
-    "plugin",
-    "prefpane",
-    "qlgenerator",
-    "rtfd",
-    "saver",
-    "sparsebundle",
-    "band",
-    "xcarchive",
-    "xcodeproj",
-    "xcworkspace",
-    "xpc",
-];
+/// Longest folder extension treated as a package extension.
+const PACKAGE_EXTENSION: usize = 15;
 
 /// Developer folders: copies there are usually intentional and removing one breaks a project.
 const DEV_FOLDERS: &[&str] = &[
@@ -89,6 +65,34 @@ const DEV_FOLDERS: &[&str] = &[
 /// `SF_DATALESS` from `<sys/stat.h>`: the content lives in the cloud and reading it downloads it.
 #[cfg(target_os = "macos")]
 const SF_DATALESS: u32 = 0x4000_0000;
+
+/// `<sys/resource.h>`: turn off downloading of dataless (cloud-only) files for this thread, so a
+/// file evicted after the listing makes the read fail instead of downloading it.
+#[cfg(target_os = "macos")]
+const IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: libc::c_int = 3;
+#[cfg(target_os = "macos")]
+const IOPOL_SCOPE_THREAD: libc::c_int = 1;
+#[cfg(target_os = "macos")]
+const IOPOL_MATERIALIZE_DATALESS_FILES_OFF: libc::c_int = 1;
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn setiopolicy_np(iotype: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
+}
+
+/// Makes reads on this thread fail on cloud-only files instead of downloading them. Cheap; called
+/// before every listing and every open, on whichever worker thread runs it.
+fn no_downloads() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: plain system call with constant arguments; it only changes this thread's I/O policy.
+    unsafe {
+        setiopolicy_np(
+            IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES,
+            IOPOL_SCOPE_THREAD,
+            IOPOL_MATERIALIZE_DATALESS_FILES_OFF,
+        );
+    }
+}
 
 /// Why a search ended without a result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,21 +246,78 @@ fn secs(t: std::io::Result<std::time::SystemTime>) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// The content is only in the cloud (macOS dataless file, Windows placeholder): reading it would
+/// download it.
 #[cfg(target_os = "macos")]
 fn dataless(meta: &std::fs::Metadata) -> bool {
     use std::os::macos::fs::MetadataExt;
     meta.st_flags() & SF_DATALESS != 0
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn dataless(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    // FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.
+    meta.file_attributes() & (0x1000 | 0x4_0000 | 0x40_0000) != 0
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn dataless(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
-fn extension_lower(name: &OsStr) -> Option<String> {
+/// Hidden in Finder by its flag (not only by a leading dot).
+#[cfg(target_os = "macos")]
+fn flagged_hidden(meta: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    meta.st_flags() & libc::UF_HIDDEN != 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn flagged_hidden(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// The file has a resource fork: content the data hash does not cover, so two files with the same
+/// data may still differ.
+#[cfg(target_os = "macos")]
+fn has_resource_fork(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return true;
+    };
+    // SAFETY: valid C strings; a null buffer with size 0 only asks for the attribute's size.
+    let size = unsafe {
+        libc::getxattr(
+            c_path.as_ptr(),
+            c"com.apple.ResourceFork".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    };
+    size > 0
+}
+
+#[cfg(not(target_os = "macos"))]
+fn has_resource_fork(_path: &Path) -> bool {
+    false
+}
+
+/// A folder name with an extension, like a package (`.app`, `.framework`, `.photoslibrary`, and
+/// document packages any app may register): Finder shows it as one item, so copies inside belong
+/// to it. Treated broadly on purpose; a plain folder with such a name is only not searched.
+fn package_like(name: &OsStr) -> bool {
     Path::new(name)
         .extension()
-        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| {
+            !e.is_empty()
+                && e.len() <= PACKAGE_EXTENSION
+                && e.chars().all(|c| c.is_ascii_alphanumeric())
+                && e.chars().any(|c| c.is_ascii_alphabetic())
+        })
 }
 
 /// A name below the chosen folder that is never entered or compared: hidden entries, and for
@@ -266,9 +327,20 @@ fn excluded_name(name: &OsStr, is_dir: bool) -> bool {
     if lossy.starts_with('.') {
         return true;
     }
-    is_dir
-        && (extension_lower(name).is_some_and(|e| PACKAGES.contains(&e.as_str()))
-            || DEV_FOLDERS.contains(&lossy.as_ref()))
+    is_dir && (package_like(name) || DEV_FOLDERS.contains(&lossy.as_ref()))
+}
+
+/// `(dev, ino)` names one of the protected Library folders (whatever path spelling led there).
+fn is_library(guards: Option<&Guards>, id: (u64, u64)) -> bool {
+    cfg!(unix) && guards.is_some_and(|g| g.library_ids.contains(&id))
+}
+
+/// `path` or a folder above it is a Library folder, compared by identity: macOS can spell the same
+/// folder in two ways (`/Users/…` and `/System/Volumes/Data/Users/…`).
+fn inside_library(path: &Path, guards: Option<&Guards>) -> bool {
+    path.ancestors().any(|a| {
+        std::fs::symlink_metadata(a).is_ok_and(|m| is_library(guards, analyze::dev_ino(&m)))
+    })
 }
 
 /// A protected name anywhere in a path: photo and music libraries, keys and credentials.
@@ -279,7 +351,7 @@ fn guarded_component(name: &OsStr) -> bool {
 /// Why `path` (a canonical file or folder path) is off limits on its whole length, or None.
 fn protected_path(path: &Path, guards: Option<&Guards>) -> Option<&'static str> {
     if let Some(g) = guards
-        && g.libraries.iter().any(|l| path.starts_with(l))
+        && (g.libraries.iter().any(|l| path.starts_with(l)) || inside_library(path, guards))
     {
         return Some("inside Library");
     }
@@ -318,6 +390,20 @@ fn blocked(search: &Search, path: &Path, guards: Option<&Guards>) -> Option<&'st
         .any(|(i, n)| excluded_name(n, i < last))
     {
         return Some("hidden or inside a package");
+    }
+    // Hidden by flag, the file or any folder between it and the searched folder.
+    let mut at = path;
+    while at != search.root {
+        if std::fs::symlink_metadata(at).map_or(true, |m| flagged_hidden(&m)) {
+            return Some("hidden or inside a package");
+        }
+        match at.parent() {
+            Some(parent) => at = parent,
+            None => break,
+        }
+    }
+    if has_resource_fork(path) {
+        return Some("has a resource fork");
     }
     None
 }
@@ -369,13 +455,25 @@ impl Walker<'_> {
         });
     }
 
-    /// Lists one folder into `found`. Returns its sub-folders to visit.
-    fn list(&self, dir: &Path, found: &mut Found) -> Vec<PathBuf> {
+    /// Lists one folder into `found`. Returns its sub-folders to visit, each with its identity.
+    /// The folder must be the one its parent listed (`id`) before and after the listing, and still
+    /// at its own real path; otherwise (it was swapped for a link meanwhile) the listing is dropped.
+    fn list(&self, dir: &Path, id: (u64, u64), found: &mut Found) -> Vec<(PathBuf, (u64, u64))> {
+        no_downloads();
         let mut subdirs = Vec::new();
+        let same = || {
+            std::fs::symlink_metadata(dir)
+                .is_ok_and(|m| m.file_type().is_dir() && analyze::dev_ino(&m) == id)
+        };
+        if !same() {
+            found.errors += 1;
+            return subdirs;
+        }
         let Ok(entries) = std::fs::read_dir(dir) else {
             found.errors += 1;
             return subdirs;
         };
+        let (dirs_before, files_before) = (found.dirs.len(), found.files.len());
         let mut dir_index = None;
         for entry in entries {
             let Ok(entry) = entry else {
@@ -394,17 +492,24 @@ impl Walker<'_> {
                 if dev != self.dev
                     || excluded_name(&name, true)
                     || guarded_component(&name)
+                    || flagged_hidden(&meta)
                     || self
                         .guards
                         .is_some_and(|g| g.libraries.contains(&path))
+                    || is_library(self.guards, (dev, ino))
                 {
                     found.skipped_folders += 1;
+                } else if dataless(&meta) {
+                    found.cloud_files += 1;
                 } else {
-                    subdirs.push(path);
+                    subdirs.push((path, (dev, ino)));
                 }
             } else if file_type.is_file() {
                 let size = meta.len();
-                if size < self.min_size || excluded_name(&name, false) || guarded_component(&name)
+                if size < self.min_size
+                    || excluded_name(&name, false)
+                    || guarded_component(&name)
+                    || flagged_hidden(&meta)
                 {
                     continue;
                 }
@@ -413,6 +518,9 @@ impl Walker<'_> {
                 }
                 if dataless(&meta) {
                     found.cloud_files += 1;
+                    continue;
+                }
+                if has_resource_fork(&path) {
                     continue;
                 }
                 self.files.fetch_add(1, Ordering::Relaxed);
@@ -435,19 +543,25 @@ impl Walker<'_> {
             }
             // Symlinks, sockets, devices: never followed, never compared.
         }
+        if !same() || std::fs::canonicalize(dir).ok().as_deref() != Some(dir) {
+            found.dirs.truncate(dirs_before);
+            found.files.truncate(files_before);
+            found.errors += 1;
+            return Vec::new();
+        }
         self.folders.fetch_add(1, Ordering::Relaxed);
         self.report(dir.file_name().unwrap_or_default());
         subdirs
     }
 
-    fn walk(&self, start: PathBuf) -> Option<Found> {
+    fn walk(&self, start: (PathBuf, (u64, u64))) -> Option<Found> {
         let mut found = Found::default();
         let mut stack = vec![start];
-        while let Some(dir) = stack.pop() {
+        while let Some((dir, id)) = stack.pop() {
             if self.control.is_cancelled() {
                 return None;
             }
-            let more = self.list(&dir, &mut found);
+            let more = self.list(&dir, id, &mut found);
             stack.extend(more);
         }
         Some(found)
@@ -463,6 +577,7 @@ enum HashError {
 
 /// Opens a file without following a link and checks it is still the recorded file.
 fn open_checked(path: &Path, rec: &FileRec) -> Result<(File, std::fs::Metadata), HashError> {
+    no_downloads();
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -564,7 +679,7 @@ pub fn find(
     let started = Instant::now();
     let root = std::fs::canonicalize(root).map_err(|_| FindError::Unreadable)?;
     let meta = std::fs::symlink_metadata(&root).map_err(|_| FindError::Unreadable)?;
-    let (real_dev, _) = analyze::dev_ino(&meta);
+    let (real_dev, real_ino) = analyze::dev_ino(&meta);
     let mut search = Search {
         dev: real_dev,
         root: root.clone(),
@@ -598,7 +713,7 @@ pub fn find(
 
     // The root's own listing runs here; each sub-folder is walked on its own worker.
     let mut found = Found::default();
-    let subdirs = walker.list(&root, &mut found);
+    let subdirs = walker.list(&root, (real_dev, real_ino), &mut found);
     let parts: Vec<Option<Found>> = subdirs.into_par_iter().map(|d| walker.walk(d)).collect();
     if control.is_cancelled() {
         return Err(Cancelled);
@@ -928,6 +1043,9 @@ pub fn trash(
     guards: Option<&Guards>,
     remover: &dyn Remover,
 ) -> TrashReport {
+    // One removal at a time in this process: another search's (or the analyzer's) move cannot
+    // take this group's kept copy between its check and this move.
+    let _removal = crate::clean::removal_lock();
     let mut report = TrashReport::default();
     let mut chosen: Vec<u32> = ids.to_vec();
     chosen.sort_unstable();
@@ -996,19 +1114,28 @@ pub fn trash(
                 reject(&mut report, id, &format!("protected: {reason}"));
                 continue;
             }
-            let meta = match search.check_content(id) {
+            if let Err(reason) = search.check_content(id) {
+                reject(&mut report, id, &reason);
+                continue;
+            }
+            // The kept copy is read again before each move: a copy that changed after an earlier
+            // move must not let this one go.
+            if blocked(search, &search.path_of(keeper), guards).is_some()
+                || search.check_content(keeper).is_err()
+            {
+                keeper_ok = false;
+                reject(&mut report, id, "the copy that stays changed; search again");
+                continue;
+            }
+            // Last look right before the move: the name must still lead to the file just read (an
+            // app saving a new file under this name meanwhile is refused).
+            let meta = match search.check_identity(id) {
                 Ok(meta) => meta,
                 Err(reason) => {
                     reject(&mut report, id, &reason);
                     continue;
                 }
             };
-            // The kept copy must still be there right before this move.
-            if search.check_identity(keeper).is_err() {
-                keeper_ok = false;
-                reject(&mut report, id, "the copy that stays changed; search again");
-                continue;
-            }
             let f = &search.files[id as usize];
             let name = f.name.to_string_lossy().into_owned();
             let freed = if analyze::hard_link(&meta) {

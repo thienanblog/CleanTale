@@ -760,6 +760,8 @@ pub enum Protection {
 pub struct Guards {
     pub(crate) home: PathBuf,
     pub(crate) libraries: Vec<PathBuf>,
+    /// Device and inode of the Library folder, to recognize it under another path spelling.
+    pub(crate) library_ids: Vec<(u64, u64)>,
 }
 
 impl Guards {
@@ -772,7 +774,16 @@ impl Guards {
         {
             libraries.push(real);
         }
-        Guards { home, libraries }
+        let library_ids = libraries
+            .iter()
+            .filter_map(|l| std::fs::metadata(l).ok())
+            .map(|m| dev_ino(&m))
+            .collect();
+        Guards {
+            home,
+            libraries,
+            library_ids,
+        }
     }
 }
 
@@ -1260,6 +1271,7 @@ pub fn trash(
     guards: Option<&Guards>,
     remover: &dyn Remover,
 ) -> TrashReport {
+    let _removal = crate::clean::removal_lock();
     let mut report = TrashReport::default();
     let mut chosen: Vec<u32> = ids.to_vec();
     chosen.sort_unstable();
