@@ -506,3 +506,19 @@ fn several_groups_are_checked_on_their_own() {
     assert_eq!(report.rejected.len(), 2);
     assert!(a1.exists() && !a2.exists() && b1.exists() && b2.exists());
 }
+
+#[test]
+fn a_missing_folder_is_an_error_not_a_cancel() {
+    let h = Home::new();
+    let gone = h.home.join("gone");
+    let result = duplicates::find(&gone, &options(), Some(&h.guards), &Control::default(), &|_| {});
+    assert_eq!(result.err(), Some(duplicates::FindError::Unreadable));
+}
+
+#[test]
+fn ordinary_folder_names_are_searched() {
+    let h = Home::new();
+    h.put("Music/Pods/a.mp3", A);
+    h.put("Music/pods/b.mp3", A);
+    assert_eq!(h.search().view(100).groups.len(), 1);
+}

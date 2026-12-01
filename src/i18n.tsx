@@ -232,6 +232,9 @@ const vi = {
   dupStale: "Kết quả tìm đã cũ. Hãy tìm lại.",
   dupSearchAgain: "Tìm lại",
   dupShowMore: (n: number) => `Hiện thêm ${n.toLocaleString("vi-VN")} nhóm`,
+  dupErrors: (n: number) => `${n.toLocaleString("vi-VN")} mục không đọc được hoặc thay đổi trong lúc tìm, nên không được so sánh.`,
+  dupUnreadable: "Không đọc được thư mục này (đã bị xoá, ổ đã tháo ra, hoặc chưa có quyền). Hãy chọn lại thư mục.",
+  dupNoTrash: "Trên máy này chưa thể chuyển file trùng vào Thùng rác; bạn vẫn xem được danh sách.",
 };
 
 export type Strings = typeof vi;
@@ -461,6 +464,9 @@ const en: Strings = {
   dupStale: "This search is out of date. Search again.",
   dupSearchAgain: "Search again",
   dupShowMore: (n) => `Show ${n.toLocaleString("en-US")} more groups`,
+  dupErrors: (n) => `${n.toLocaleString("en-US")} ${n === 1 ? "entry" : "entries"} could not be read or changed during the search, so ${n === 1 ? "it was" : "they were"} not compared.`,
+  dupUnreadable: "This folder can't be read (deleted, drive unplugged, or no permission yet). Choose the folder again.",
+  dupNoTrash: "Moving duplicates to the Trash is not available on this computer yet; you can still review the list.",
 };
 
 // A new key on purpose: before the first release, every build starts over once from the system

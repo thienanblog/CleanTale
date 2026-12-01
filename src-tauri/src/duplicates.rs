@@ -20,6 +20,7 @@ use crate::{now_secs, AppState};
 const CANCELLED: &str = "duplicates-cancelled";
 const BUSY: &str = "duplicates-busy";
 const STALE: &str = "duplicates-stale";
+const UNREADABLE: &str = "duplicates-unreadable";
 const PROGRESS_EVENT: &str = "duplicates-progress";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -88,7 +89,8 @@ pub async fn duplicates_start(app: AppHandle, state: State<'_, AppState>, target
     }
     let search = match result {
         Ok(Ok(search)) => search,
-        Ok(Err(_)) => return Err(CANCELLED.into()),
+        Ok(Err(duplicates::FindError::Cancelled)) => return Err(CANCELLED.into()),
+        Ok(Err(duplicates::FindError::Unreadable)) => return Err(UNREADABLE.into()),
         Err(e) => return Err(format!("search failed: {e}")),
     };
     if state.duplicates.generation.load(Ordering::SeqCst) != generation {

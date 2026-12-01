@@ -82,7 +82,6 @@ const PACKAGES: &[&str] = &[
 const DEV_FOLDERS: &[&str] = &[
     "node_modules",
     "bower_components",
-    "Pods",
     "DerivedData",
     "__pycache__",
 ];
@@ -91,8 +90,14 @@ const DEV_FOLDERS: &[&str] = &[
 #[cfg(target_os = "macos")]
 const SF_DATALESS: u32 = 0x4000_0000;
 
+/// Why a search ended without a result.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cancelled;
+pub enum FindError {
+    Cancelled,
+    /// The folder is gone, cannot be read, or is not a folder.
+    Unreadable,
+}
+use FindError::Cancelled;
 
 /// What the search uses besides the folder itself.
 #[derive(Debug, Clone)]
@@ -129,6 +134,8 @@ pub enum Phase {
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub phase: Phase,
+    /// While comparing: 1 for the head-and-tail pass, 2 for the whole-file pass.
+    pub pass: u8,
     pub folders: u64,
     /// Files of at least the minimum size seen so far.
     pub files: u64,
@@ -224,6 +231,8 @@ pub struct View {
     pub cloud_files: u64,
     pub errors: u64,
     pub root_protected: bool,
+    /// Moving to the Trash works on this platform (stable file identities).
+    pub can_trash: bool,
     pub duration_ms: u64,
 }
 
@@ -259,7 +268,7 @@ fn excluded_name(name: &OsStr, is_dir: bool) -> bool {
     }
     is_dir
         && (extension_lower(name).is_some_and(|e| PACKAGES.contains(&e.as_str()))
-            || DEV_FOLDERS.iter().any(|d| lossy.eq_ignore_ascii_case(d)))
+            || DEV_FOLDERS.contains(&lossy.as_ref()))
 }
 
 /// A protected name anywhere in a path: photo and music libraries, keys and credentials.
@@ -351,6 +360,7 @@ impl Walker<'_> {
     fn report(&self, current: &OsStr) {
         (self.progress)(&Progress {
             phase: Phase::Listing,
+            pass: 0,
             folders: self.folders.load(Ordering::Relaxed),
             files: self.files.load(Ordering::Relaxed),
             total_bytes: 0,
@@ -542,18 +552,18 @@ fn full_hash(
     Ok(*hasher.finalize().as_bytes())
 }
 
-/// Searches `root` (a folder) for files with the same content. Returns `Cancelled` if `control`
-/// was cancelled before the end.
+/// Searches `root` (a folder) for files with the same content. Returns `FindError::Cancelled` if
+/// `control` was cancelled before the end.
 pub fn find(
     root: &Path,
     options: &Options,
     guards: Option<&Guards>,
     control: &Control,
     progress: &(dyn Fn(&Progress) + Sync),
-) -> Result<Search, Cancelled> {
+) -> Result<Search, FindError> {
     let started = Instant::now();
-    let root = std::fs::canonicalize(root).map_err(|_| Cancelled)?;
-    let meta = std::fs::symlink_metadata(&root).map_err(|_| Cancelled)?;
+    let root = std::fs::canonicalize(root).map_err(|_| FindError::Unreadable)?;
+    let meta = std::fs::symlink_metadata(&root).map_err(|_| FindError::Unreadable)?;
     let (real_dev, _) = analyze::dev_ino(&meta);
     let mut search = Search {
         dev: real_dev,
@@ -568,8 +578,8 @@ pub fn find(
         root_protected: false,
         duration: Duration::ZERO,
     };
-    if !meta.is_dir() {
-        return Err(Cancelled);
+    if !meta.is_dir() || std::fs::read_dir(&root).is_err() {
+        return Err(FindError::Unreadable);
     }
     if protected_path(&root, guards).is_some() {
         search.root_protected = true;
@@ -633,9 +643,10 @@ pub fn find(
         .map(|&i| found.files[i as usize].size.min(EDGE * 2))
         .sum();
     let done = AtomicU64::new(0);
-    let report = |done: &AtomicU64, total: u64, name: &OsStr| {
+    let report = |pass: u8, done: &AtomicU64, total: u64, name: &OsStr| {
         progress(&Progress {
             phase: Phase::Comparing,
+            pass,
             folders: walker.folders.load(Ordering::Relaxed),
             files: search.scanned_files,
             total_bytes: total,
@@ -659,7 +670,7 @@ pub fn find(
                 errors.fetch_add(1, Ordering::Relaxed);
             }
             done.fetch_add(f.size.min(EDGE * 2), Ordering::Relaxed);
-            report(&done, total, &f.name);
+            report(1, &done, total, &f.name);
             (i, hash)
         })
         .collect();
@@ -692,7 +703,7 @@ pub fn find(
                 return (i, Err(HashError::Cancelled));
             }
             let hash = full_hash(&path_of(f), f, Some(control), &done);
-            report(&done, total, &f.name);
+            report(2, &done, total, &f.name);
             (i, hash)
         })
         .collect();
@@ -862,6 +873,7 @@ impl Search {
             cloud_files: self.cloud_files,
             errors: self.errors,
             root_protected: self.root_protected,
+            can_trash: cfg!(unix),
             duration_ms: self.duration.as_millis() as u64,
         }
     }

@@ -271,6 +271,8 @@ export interface DuplicatesProgress {
   generation: number;
   /** "listing" while folders are read, "comparing" while files of the same size are read. */
   phase: "listing" | "comparing";
+  /** While comparing: 1 for the quick head-and-tail pass, 2 for the whole-file pass. */
+  pass: number;
   folders: number;
   /** Files of at least 1 MB seen so far. */
   files: number;
@@ -316,6 +318,8 @@ export interface DuplicatesView {
   errors: number;
   /** The chosen folder is protected (Library, a library or a secrets folder); nothing was searched. */
   rootProtected: boolean;
+  /** Moving to the Trash works on this platform (not yet on Windows). */
+  canTrash: boolean;
   durationMs: number;
 }
 
@@ -337,6 +341,8 @@ export interface DuplicatesTrashReport {
 export const DUPLICATES_CANCELLED = "duplicates-cancelled";
 /** View, reveal and trash reject with this when the search id is not the current search. */
 export const DUPLICATES_STALE = "duplicates-stale";
+/** `api.duplicatesStart` rejects with this when the folder is gone or cannot be read. */
+export const DUPLICATES_UNREADABLE = "duplicates-unreadable";
 
 export const api = {
   accessStatus: () => invoke<AccessStatus>("access_status"),

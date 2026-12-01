@@ -16,6 +16,7 @@ import { useI18n } from "@/i18n";
 import {
   DUPLICATES_CANCELLED,
   DUPLICATES_STALE,
+  DUPLICATES_UNREADABLE,
   api,
   formatBytes,
   type AnalyzeTarget,
@@ -47,9 +48,10 @@ function folderLabel(view: DuplicatesView, folder: number) {
   return rel ? `${view.rootName}/${rel}` : view.rootName;
 }
 
+/** The file is in the preferred folder or below it; for the searched folder itself, directly in it. */
 function inFolder(view: DuplicatesView, file: DuplicateFile, preferred: string) {
   const rel = view.folders[file.folder] ?? "";
-  return preferred === "" || rel === preferred || rel.startsWith(`${preferred}/`);
+  return rel === preferred || (preferred !== "" && rel.startsWith(`${preferred}/`));
 }
 
 /** The oldest copy: earliest creation time (when known), then modification time, then path. */
@@ -164,7 +166,8 @@ export function DuplicatesScreen({ onTrashed }: { onTrashed: () => void }) {
     } catch (e) {
       if (mine !== runTicket.current) return;
       setPhase("start");
-      if (String(e) !== DUPLICATES_CANCELLED) setMessage(`${t.errorPrefix} ${String(e)}`);
+      if (String(e) === DUPLICATES_UNREADABLE) setMessage(t.dupUnreadable);
+      else if (String(e) !== DUPLICATES_CANCELLED) setMessage(`${t.errorPrefix} ${String(e)}`);
     }
   }
 
@@ -298,7 +301,9 @@ export function DuplicatesScreen({ onTrashed }: { onTrashed: () => void }) {
 
   if (phase === "running") {
     const comparing = progress?.phase === "comparing";
-    const fraction = comparing && progress.totalBytes > 0 ? Math.min(1, progress.doneBytes / progress.totalBytes) : null;
+    // Only the whole-file pass gets a determinate ring; the quick head-and-tail pass before it would
+    // otherwise fill the ring and start it again.
+    const fraction = comparing && progress.pass === 2 && progress.totalBytes > 0 ? Math.min(1, progress.doneBytes / progress.totalBytes) : null;
     return (
       <Screen title={t.navDuplicates} subtitle={t.dupSearching}>
         <div className="flex min-h-full flex-col items-center justify-center gap-5 py-6 text-center">
@@ -349,7 +354,7 @@ export function DuplicatesScreen({ onTrashed }: { onTrashed: () => void }) {
               </p>
               <p className="truncate text-xs text-ink-3">{t.dupFooterNote}</p>
             </div>
-            <Button size="lg" onClick={() => setConfirmOpen(true)} disabled={selected.length === 0 || trashing}>
+            <Button size="lg" onClick={() => setConfirmOpen(true)} disabled={selected.length === 0 || trashing || !view?.canTrash}>
               <Trash2 aria-hidden />
               {t.reviewAndTrash}
             </Button>
@@ -368,7 +373,8 @@ export function DuplicatesScreen({ onTrashed }: { onTrashed: () => void }) {
         )}
         {view?.rootProtected && <p className="rounded-md bg-warn-soft p-3 text-[13px] text-warn">{t.dupRootProtected}</p>}
         {view && view.cloudFiles > 0 && <p className="text-[13px] text-ink-3">{t.dupCloud(view.cloudFiles)}</p>}
-        {view && view.errors > 0 && <p className="text-[13px] text-ink-3">{t.unreadableCount(view.errors)}</p>}
+        {view && view.errors > 0 && <p className="text-[13px] text-ink-3">{t.dupErrors(view.errors)}</p>}
+        {view && !view.canTrash && groups.length > 0 && <p className="rounded-md bg-warn-soft p-3 text-[13px] text-warn">{t.dupNoTrash}</p>}
 
         {view && groups.length === 0 && !view.rootProtected && (
           <Panel className="flex flex-col items-center gap-2 p-10 text-center">
