@@ -1,7 +1,7 @@
 // App shell: sidebar navigation (features on top, settings at the bottom), the macOS folder-grant
 // gate, and shared data (rules, history, the current scan).
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { FileText, History, LayoutGrid, Package, PieChart, Settings } from "lucide-react";
+import { Copy, FileText, History, LayoutGrid, Package, PieChart, Settings } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { cn } from "cn";
 import { Logo } from "@/components/Logo";
@@ -12,9 +12,10 @@ import { api, formatBytes, type AccessStatus, type HistoryEntry, type Rule } fro
 import { useScanner } from "@/lib/scanner";
 import { AnalyzeScreen } from "@/screens/AnalyzeScreen";
 import { CleanScreen } from "@/screens/CleanScreen";
+import { DuplicatesScreen } from "@/screens/DuplicatesScreen";
 import { HistoryScreen, Onboarding, SettingsScreen } from "@/screens/OtherScreens";
 
-/** "overview", "space", "history", "settings", or "rule:<rule id>" for one rule's groups. */
+/** "overview", "space", "duplicates", "history", "settings", or "rule:<rule id>" for one rule's groups. */
 type View = string;
 
 export default function App() {
@@ -95,6 +96,7 @@ export default function App() {
         <NavSection label={t.navSectionClean}>
           <NavItem icon={<LayoutGrid />} label={t.navOverview} active={view === "overview"} onClick={() => setView("overview")} />
           <NavItem icon={<PieChart />} label={t.navSpace} active={view === "space"} onClick={() => setView("space")} />
+          <NavItem icon={<Copy />} label={t.navDuplicates} active={view === "duplicates"} onClick={() => setView("duplicates")} />
           {rules.map((r) => (
             <NavItem
               key={r.id}
@@ -150,6 +152,15 @@ export default function App() {
         {/* Kept mounted so a running analysis and its result survive switching screens. */}
         <div className={view === "space" ? "min-h-0 flex-1" : "hidden"}>
           <AnalyzeScreen
+            onTrashed={() => {
+              refreshHistory();
+              scanner.refreshDisk();
+            }}
+          />
+        </div>
+        {/* Kept mounted so a running search and its result survive switching screens. */}
+        <div className={view === "duplicates" ? "min-h-0 flex-1" : "hidden"}>
+          <DuplicatesScreen
             onTrashed={() => {
               refreshHistory();
               scanner.refreshDisk();

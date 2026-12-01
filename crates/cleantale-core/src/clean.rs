@@ -35,6 +35,14 @@ pub enum Mode {
     Delete,
 }
 
+/// Held for the whole of a removal that moves user files (the analyzer's and the duplicate
+/// finder's), so two of them never interleave their checks and moves.
+static REMOVAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn removal_lock() -> std::sync::MutexGuard<'static, ()> {
+    REMOVAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Performs the actual removal. Tests use a fake; the app uses [`crate::remover::SystemRemover`].
 pub trait Remover: Sync {
     fn remove(&self, path: &Path, is_dir: bool, mode: Mode) -> Result<(), String>;

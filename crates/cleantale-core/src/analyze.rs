@@ -102,13 +102,13 @@ pub enum Kind {
 
 /// Exact modification time, as the file system reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    secs: i64,
-    nanos: u32,
+pub(crate) struct Stamp {
+    pub(crate) secs: i64,
+    pub(crate) nanos: u32,
 }
 
 #[cfg(unix)]
-fn stamp(meta: &std::fs::Metadata) -> Stamp {
+pub(crate) fn stamp(meta: &std::fs::Metadata) -> Stamp {
     use std::os::unix::fs::MetadataExt;
     Stamp {
         secs: meta.mtime(),
@@ -117,7 +117,7 @@ fn stamp(meta: &std::fs::Metadata) -> Stamp {
 }
 
 #[cfg(not(unix))]
-fn stamp(meta: &std::fs::Metadata) -> Stamp {
+pub(crate) fn stamp(meta: &std::fs::Metadata) -> Stamp {
     match meta
         .modified()
         .ok()
@@ -132,13 +132,13 @@ fn stamp(meta: &std::fs::Metadata) -> Stamp {
 }
 
 #[cfg(unix)]
-fn dev_ino(meta: &std::fs::Metadata) -> (u64, u64) {
+pub(crate) fn dev_ino(meta: &std::fs::Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
     (meta.dev(), meta.ino())
 }
 
 #[cfg(not(unix))]
-fn dev_ino(_meta: &std::fs::Metadata) -> (u64, u64) {
+pub(crate) fn dev_ino(_meta: &std::fs::Metadata) -> (u64, u64) {
     (0, 0)
 }
 
@@ -679,29 +679,29 @@ impl<'a> Walk<'a> {
 }
 
 #[cfg(unix)]
-fn allocated(meta: &std::fs::Metadata) -> u64 {
+pub(crate) fn allocated(meta: &std::fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt;
     meta.blocks().saturating_mul(512)
 }
 
 #[cfg(not(unix))]
-fn allocated(meta: &std::fs::Metadata) -> u64 {
+pub(crate) fn allocated(meta: &std::fs::Metadata) -> u64 {
     meta.len()
 }
 
 #[cfg(unix)]
-fn hard_link(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn hard_link(meta: &std::fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt;
     meta.nlink() > 1
 }
 
 #[cfg(not(unix))]
-fn hard_link(_meta: &std::fs::Metadata) -> bool {
+pub(crate) fn hard_link(_meta: &std::fs::Metadata) -> bool {
     false
 }
 
 /// A name that marks a secret folder or a media library.
-fn guarded_name(name: &OsStr) -> bool {
+pub(crate) fn guarded_name(name: &OsStr) -> bool {
     guarded_bytes(&name_bytes(name))
 }
 
@@ -723,7 +723,7 @@ fn guarded_bytes(name: &[u8]) -> bool {
         })
 }
 
-fn is_media_name(lower: &str) -> bool {
+pub(crate) fn is_media_name(lower: &str) -> bool {
     Path::new(lower)
         .extension()
         .and_then(OsStr::to_str)
@@ -758,8 +758,10 @@ pub enum Protection {
 /// Library's real location if it is a link.
 #[derive(Debug, Clone)]
 pub struct Guards {
-    home: PathBuf,
-    libraries: Vec<PathBuf>,
+    pub(crate) home: PathBuf,
+    pub(crate) libraries: Vec<PathBuf>,
+    /// Device and inode of the Library folder, to recognize it under another path spelling.
+    pub(crate) library_ids: Vec<(u64, u64)>,
 }
 
 impl Guards {
@@ -772,7 +774,16 @@ impl Guards {
         {
             libraries.push(real);
         }
-        Guards { home, libraries }
+        let library_ids = libraries
+            .iter()
+            .filter_map(|l| std::fs::metadata(l).ok())
+            .map(|m| dev_ino(&m))
+            .collect();
+        Guards {
+            home,
+            libraries,
+            library_ids,
+        }
     }
 }
 
@@ -1260,6 +1271,7 @@ pub fn trash(
     guards: Option<&Guards>,
     remover: &dyn Remover,
 ) -> TrashReport {
+    let _removal = crate::clean::removal_lock();
     let mut report = TrashReport::default();
     let mut chosen: Vec<u32> = ids.to_vec();
     chosen.sort_unstable();

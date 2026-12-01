@@ -266,6 +266,84 @@ export const ANALYZE_CANCELLED = "analyze-cancelled";
 /** List, reveal and trash reject with this when the tree id is not the current analysis. */
 export const ANALYZE_STALE = "analyze-stale";
 
+/** Payload of the `duplicates-progress` event. */
+export interface DuplicatesProgress {
+  generation: number;
+  /** "listing" while folders are read, "comparing" while files of the same size are read. */
+  phase: "listing" | "comparing";
+  /** While comparing: 1 for the quick head-and-tail pass, 2 for the whole-file pass. */
+  pass: number;
+  folders: number;
+  /** Files of at least 1 MB seen so far. */
+  files: number;
+  /** Bytes to read while comparing, and bytes read so far. */
+  totalBytes: number;
+  doneBytes: number;
+  /** Name of the folder or file just read. */
+  current: string;
+}
+
+export interface DuplicateFile {
+  id: number;
+  name: string;
+  /** Index into `DuplicatesView.folders`. */
+  folder: number;
+  /** Seconds since the Unix epoch (0 = unknown). */
+  modified: number;
+  created: number;
+}
+
+export interface DuplicateGroup {
+  id: number;
+  /** Size of one copy, in bytes. */
+  size: number;
+  files: DuplicateFile[];
+}
+
+/** Groups of files with exactly the same content, largest waste first. */
+export interface DuplicatesView {
+  rootName: string;
+  /** Folders relative to the searched folder ("" is the folder itself), joined with "/". */
+  folders: string[];
+  groups: DuplicateGroup[];
+  /** Smaller groups left out of `groups`. */
+  hiddenGroups: number;
+  groupCount: number;
+  /** Bytes the extra copies take (every copy but one per group). */
+  extraBytes: number;
+  scannedFiles: number;
+  skippedFolders: number;
+  /** Files only in iCloud, skipped so nothing is downloaded. */
+  cloudFiles: number;
+  errors: number;
+  /** The chosen folder is protected (Library, a library or a secrets folder); nothing was searched. */
+  rootProtected: boolean;
+  /** Moving to the Trash works on this platform (not yet on Windows). */
+  canTrash: boolean;
+  durationMs: number;
+}
+
+export interface DuplicatesResult extends DuplicatesView {
+  /** Pass it back with every view, reveal and trash call. */
+  searchId: number;
+  target: "home" | "other";
+}
+
+export interface DuplicatesTrashReport {
+  movedFiles: number;
+  freedBytes: number;
+  movedNames: string[];
+  rejected: { id: number; reason: string }[];
+  failures: { id: number; reason: string }[];
+}
+
+/** `api.duplicatesStart` rejects with this after `api.duplicatesCancel()`. */
+export const DUPLICATES_CANCELLED = "duplicates-cancelled";
+/** View, reveal and trash reject with this when the search id is not the current search. */
+export const DUPLICATES_STALE = "duplicates-stale";
+/** `api.duplicatesStart` rejects with this when the folder is gone or cannot be read. */
+export const DUPLICATES_UNREADABLE = "duplicates-unreadable";
+
 export const api = {
   accessStatus: () => invoke<AccessStatus>("access_status"),
   requestAccess: (message: string, prompt: string) => invoke<GrantOutcome>("request_access", { message, prompt }),
@@ -315,6 +393,17 @@ export const api = {
   analyzeLast: () => invoke<AnalysisSummary | null>("analyze_last"),
   onAnalyzeProgress: (handler: (progress: AnalyzeProgress) => void): Promise<UnlistenFn> =>
     listen<AnalyzeProgress>("analyze-progress", (event) => handler(event.payload)),
+
+  /** Searches "home" or "other" (the analyzer's folders). One search at a time; drops the previous one. */
+  duplicatesStart: (target: AnalyzeTarget["id"]) => invoke<DuplicatesResult>("duplicates_start", { target }),
+  duplicatesCancel: () => invoke<boolean>("duplicates_cancel"),
+  duplicatesView: (searchId: number) => invoke<DuplicatesView>("duplicates_view", { searchId }),
+  duplicatesReveal: (searchId: number, fileId: number) => invoke<void>("duplicates_reveal", { searchId, fileId }),
+  /** Always the Trash. The backend keeps at least one checked copy per group and refuses changed files. */
+  duplicatesTrash: (searchId: number, fileIds: number[]) =>
+    invoke<DuplicatesTrashReport>("duplicates_trash", { searchId, fileIds }),
+  onDuplicatesProgress: (handler: (progress: DuplicatesProgress) => void): Promise<UnlistenFn> =>
+    listen<DuplicatesProgress>("duplicates-progress", (event) => handler(event.payload)),
 };
 
 const UNITS = ["B", "KB", "MB", "GB", "TB"];

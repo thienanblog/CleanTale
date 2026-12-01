@@ -9,6 +9,7 @@ pub mod breakdown;
 pub mod catalog;
 pub mod clean;
 pub mod disk;
+pub mod duplicates;
 pub mod history;
 pub mod remover;
 pub mod roots;
